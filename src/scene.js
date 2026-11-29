@@ -9,6 +9,7 @@ import cabinParts from './cabin.json';
 import {buildRoadTerrain} from './terrain.mjs';
 import {sedanVariant} from './vehicle-bodies.js';
 import {createVisionGT} from './vision-gt.js';
+import {buildShowroom} from './showroom.js';
 
 import {LENGTH,N,STEP,mod,ROUTES,activeRouteId,pts,sample,curvature} from './track.mjs';
 export {LENGTH,N,STEP,sample,curvature};
@@ -280,12 +281,7 @@ export async function setupStage(renderer){
  const garage=new T.Scene(),world=new T.Scene();
  const pm=new T.PMREMGenerator(renderer),room=new RoomEnvironment(renderer);
  const environment=pm.fromScene(room,.045);garage.environment=world.environment=environment.texture;pm.dispose();room.dispose();
- garage.background=new T.Color(0x1c303a);garage.fog=new T.FogExp2(0x1c303a,.018);
- garage.add(new T.HemisphereLight(0xebf8ff,0x68777f,2.3));
- const key=new T.DirectionalLight(0xf1fbff,3.2);key.position.set(4,8,5);garage.add(key);const rim=new T.DirectionalLight(0x7eeaff,2.6);rim.position.set(-4,3,-4);garage.add(rim);
- const ground=new T.Mesh(new T.PlaneGeometry(320,320),new T.MeshStandardMaterial({color:0x344750,roughness:.51,metalness:.34}));ground.rotation.x=-Math.PI/2;ground.position.y=-.025;garage.add(ground);
- const trackgrid=new T.GridHelper(150,100,0x47616b,0x3b515c);trackgrid.position.y=-.017;garage.add(trackgrid);
- for(const a of [3.42,3.49,6.65]){const ring=new T.Mesh(new T.RingGeometry(a,a+.014,150),basic(a===3.42?0x62c3cc:0x70888b));ring.rotation.x=-Math.PI/2;ring.position.y=-.009;garage.add(ring);}
+ const showroom=buildShowroom(garage);
  world.add(new T.HemisphereLight(0xe1f5ff,0x839568,1.95));const sun=new T.DirectionalLight(0xffe7bf,2.35);sun.position.set(-100,130,70);world.add(sun);
  const load=new T.TextureLoader(),[outside,roadPhoto,grassPhoto,...treePhotos]=await Promise.all(
    [photographs.sky,photographs.road,photographs.grass,...photographs.trees].map(url=>load.loadAsync(url)));
@@ -312,7 +308,7 @@ export async function setupStage(renderer){
  challengeMarker.userData.ink=ink;challengeMarker.visible=false;world.add(challengeMarker);
  const lineMarkers=[makeLineGate(0xffc35d),makeLineGate(0x65bdcf)];
  for(const gate of lineMarkers){gate.visible=false;world.add(gate);}
- return {garage,world,sprintFinish,challengeMarker,lineMarkers};
+ return {garage,showroom,world,sprintFinish,challengeMarker,lineMarkers};
 }
 
 function makeLineGate(color){

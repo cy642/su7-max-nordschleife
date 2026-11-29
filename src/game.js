@@ -26,6 +26,7 @@ import {WEATHERS,getWeather} from './weather.mjs';
 import {PAINTS,TUNES,getTune,getPaint} from './tuning.mjs';
 import {createDrift,stepDrift,bankDrift,driftTarget} from './drift.mjs';
 import {ACHIEVEMENTS,parseProfile,recordCareer} from './achievements.mjs';
+import {createTrace,sampleTrace,renderTraceSVG} from './telemetry-chart.mjs';
 import modelBytes from './model-data.js';
 
 const $=id=>document.getElementById(id),clamp=T.MathUtils.clamp,lerp=T.MathUtils.lerp;
@@ -41,7 +42,7 @@ function showAppUpdate(info){
 window.addEventListener('nordrun-update',event=>showAppUpdate(event.detail));
 showAppUpdate(window.nordrunUpdate);
 
-const touchDevice=matchMedia('(any-pointer: coarse)').matches||navigator.maxTouchPoints>0;
+const touchDevice=matchMedia('(pointer: coarse)').matches||(matchMedia('(hover: none)').matches&&navigator.maxTouchPoints>0);
 if(touchDevice)document.documentElement.classList.add('touch-device');
 const graphicsProfiles={
  smooth:{dpr:1,minScale:.65,maxScale:.86,pixels:1400000,detailDistance:20},
@@ -87,10 +88,34 @@ const isCupEvent=()=>eventType==='championship'||eventType==='grandtour';
 const cupType=()=>eventType==='grandtour'?'grand':'classic';
 const cupStorageKey=()=>eventType==='grandtour'?'nordrun.grandtour':'nordrun.championship';
 let driveStats=createTelemetry(),demoControls,previewCabin=false,autoOrbit=true,lampsOn=false;
-let driftState=createDrift(),driftGoal=0,runTopSpeed=0,careerRecorded=false;
+let driftState=createDrift(),driftGoal=0,runTopSpeed=0,careerRecorded=false,raceTrace=createTrace();
 let profile=parseProfile(null);
 try{profile=parseProfile(localStorage.getItem('nordrun.profile'));}catch{}
 const toastQueue=[];let toastTimer=0;
+
+// Showroom camera inertia, zoom & presets + Optical Photo Mode state
+let garageAngle=.72,garagePitch=.21,garageZoom=1,targetCam=null,orbitVel=0,studioTime=0;
+const CAM_PRESETS={
+ iso:{angle:.72,pitch:.21,zoom:1},
+ front:{angle:.16,pitch:.10,zoom:.82},
+ rear:{angle:2.82,pitch:.15,zoom:.84},
+ side:{angle:1.57,pitch:.12,zoom:.92}
+};
+const PHOTO_FILTERS={
+ none:'',
+ cinema:'contrast(1.12) saturate(1.18) hue-rotate(-6deg)',
+ mono:'grayscale(1) contrast(1.24) brightness(1.04)',
+ cyber:'contrast(1.15) saturate(1.42) hue-rotate(14deg)',
+ warm:'sepia(.26) contrast(1.08) saturate(1.16) brightness(1.03)'
+};
+let modeBeforePhoto='garage',photoYaw=.7,photoPitch=.18,photoDist=6.8,photoFov=44,photoRoll=0,photoFilter='none',photoGridOn=true;
+
+const EVENT_CATS={
+ versus:[['race','六车竞速'],['pursuit','追击赛'],['elimination','淘汰赛'],['championship','五站锦标'],['grandtour','九城满贯']],
+ skill:[['drift','漂移大师'],['racingline','弯道走线'],['checkpoint','限时闯关'],['speedtrap','测速挑战'],['time','个人计时']],
+ drive:[['practice','弯道练习'],['airfield','机场测试'],['freedrive','自由试驾']]
+};
+let activeCat='versus';
 
 const challengeBriefs={
  get pursuit(){return '对手领先 '+pursuitPlan(vehicle,difficulty).lead+' 米发车。在终点前追上并超过对手。';},
@@ -119,11 +144,12 @@ let vehicle=getVehicle('max');
 try{vehicle=getVehicle(localStorage.getItem('nordrun.vehicle'));}catch{}
 const titleParts={su7:['SU7',''],max:['SU7','Max'],yu7gt:['YU7','GT'],ultra:['SU7','Ultra'],visiongt:['Vision','GT']};
 const player={vehicleId:vehicle.id,s:-42,lane:-2.45,v:0,h:0,steer:0,finish:null,contact:0};
-const rivals=[],carRoot=new T.Group(),eye=new T.PerspectiveCamera(48,1,.12,7500),desired=new T.Vector3(),look=new T.Vector3(),follow=new T.Vector3();
-let stage,model,renderer,mode='sprint',state='garage',modeBeforeModal='',total=3200,remaining=3.4,elapsed=0,wingOpen=false,wing=0,viewMode=0,garageAngle=.71,garagePitch=.22,drag=null,camFresh=true,alertText='',alertLife=0,wasOff=false,ready=false,rafTime=0,simAcc=0,uiTick=0;
+const rivals=[],carRoot=new T.Group(),eye=new T.PerspectiveCamera(48,1,.12,7500),desired=new T.Vector3(),look=new T.Vector3();
+let stage,model,renderer,mode='sprint',state='garage',modeBeforeModal='',total=3200,remaining=3.4,elapsed=0,wingOpen=false,wing=0,viewMode=0,drag=null,camFresh=true,alertText='',alertLife=0,wasOff=false,ready=false,rafTime=0,simAcc=0,uiTick=0;
 let ghostCar,ghostData=null,ghostRec=null,ghostOn=true,season=null;
 try{ghostOn=localStorage.getItem('nordrun.ghost')!=='off';}catch{}
 const gameCanvas=$('view'),app=$('app');
+const lightPodEls=[...$('lightPods').children];
 let boost=newBoost();
 
 function boostStatus(){
@@ -233,6 +259,30 @@ function setLamps(on){
 bind('lampBtn',()=>{if(state==='race'||state==='countdown'){setLamps(!lampsOn);announce('车灯 · '+(lampsOn?'开':'关'),1);}});
 function resetKeys(){heldKeys.clear();fingers.clear();steerPointer=null;touchAxis=0;syncKeys();}
 
+// 5-Axis SVG Pentagon Radar (Top Speed, Accel, Braking, Grip, Aero)
+const RADAR_AXES=[-90,-18,54,126,198].map(d=>d*Math.PI/180);
+function radarPoints(vals){
+ return vals.map((v,i)=>{
+   const r=40*clamp(v,.2,1.08),a=RADAR_AXES[i];
+   return (56+Math.cos(a)*r).toFixed(1)+','+(54+Math.sin(a)*r).toFixed(1);
+ }).join(' ');
+}
+function updateRadar(){
+ const baseTop=clamp((vehicle.topSpeed-175)/190,.34,1);
+ const baseAcc=clamp((6.2-vehicle.zeroTo100)/4.3,.34,1);
+ const baseBrk=clamp((vehicle.physics.brakes-11)/5,.36,1);
+ const baseGrp=clamp((vehicle.physics.grip-10.8)/4.2,.36,1);
+ const baseAer=clamp(.36+vehicle.physics.aeroGrip*.13+(vehicle.wing==='active'?(wingOpen?.28:.14):vehicle.wing==='fixed'?.22:0),.34,1);
+ $('radarBase').setAttribute('points',radarPoints([baseTop,baseAcc,baseBrk,baseGrp,baseAer]));
+ const tune=getTune(tuneId),w=getWeather(weatherId);
+ const modTop=baseTop*tune.top;
+ const modAcc=baseAcc*(w.grip<.95?.94:1);
+ const modBrk=baseBrk*tune.brake*w.brake;
+ const modGrp=baseGrp*tune.grip*w.grip;
+ const modAer=baseAer*(tuneId==='aero'?1.15:tuneId==='speed'?.88:1);
+ $('radarPoly').setAttribute('points',radarPoints([modTop,modAcc,modBrk,modGrp,modAer]));
+}
+
 function showWing(){
  const active=vehicle.wing==='active';
  for(const id of ['garageWing','raceWing']){
@@ -241,6 +291,7 @@ function showWing(){
    b.textContent=active?((id==='raceWing'&&!touchDevice?'R ':'')+'尾翼 · '+(wingOpen?'展开':'收起')):vehicle.aero;
    if(active)b.setAttribute('aria-pressed',String(wingOpen));else b.removeAttribute('aria-pressed');
  }
+ updateRadar();
 }
 function setCabinPreview(enabled){
  previewCabin=enabled;
@@ -249,27 +300,66 @@ function setCabinPreview(enabled){
 }
 bind('previewCabin',()=>{if(ready&&state==='garage')setCabinPreview(!previewCabin);});
 bind('orbitToggle',()=>{
- autoOrbit=!autoOrbit;
+ autoOrbit=!autoOrbit;targetCam=null;
  $('orbitToggle').textContent='自动展示 · '+(autoOrbit?'开':'关');
  $('orbitToggle').setAttribute('aria-pressed',String(autoOrbit));
 });
 function changeWing(){if(vehicle.wing!=='active'||!ready||!['garage','race','countdown'].includes(state))return;wingOpen=!wingOpen;showWing();}
 
-// Showroom dynamic strips: vehicles, paints, tuning, track cards, weather, career
+// Generate miniature inline SVG track silhouettes for each of the 9 track cards
+function trackMiniSVG(r){
+ let ptsList;
+ if(r.knots){
+   ptsList=r.knots.map(([x,z])=>({x,z}));
+ }else{
+   selectTrack('nord');
+   ptsList=Array.from({length:56},(_,i)=>sample(r.length*i/56));
+ }
+ const minX=Math.min(...ptsList.map(p=>p.x)),maxX=Math.max(...ptsList.map(p=>p.x));
+ const minZ=Math.min(...ptsList.map(p=>p.z)),maxZ=Math.max(...ptsList.map(p=>p.z));
+ const w=26,h=22,pad=2.5;
+ const sc=Math.min((w-pad*2)/Math.max(1,maxX-minX),(h-pad*2)/Math.max(1,maxZ-minZ));
+ const d=ptsList.map((p,i)=>{
+   const x=((p.x-(minX+maxX)/2)*sc+w/2).toFixed(1);
+   const y=((p.z-(minZ+maxZ)/2)*sc+h/2).toFixed(1);
+   return (i?'L':'M')+x+' '+y;
+ }).join(' ')+' Z';
+ return `<svg viewBox="0 0 ${w} ${h}" aria-hidden="true"><path d="${d}" fill="none" stroke="${r.accent||'#6be8e7'}" stroke-width="1.8" stroke-linejoin="round"/></svg>`;
+}
+
 function applyPaint(){
  const chosen=getPaint(paintMap[vehicle.id]||'stock',vehicle);
  $('paintName').textContent=chosen.name;
  $('paintSwatch').style.backgroundColor=chosen.hex;
- $('paintHint').textContent=chosen.id==='stock'?'原厂':'自定义 · '+chosen.name;
+ $('paintHint').textContent=chosen.id==='stock'?'原厂':'定制 · '+chosen.name;
  if(model)model.setPaint(chosen.hex);
  for(const dot of $('paintSwatches').children)dot.classList.toggle('on',dot.dataset.paint===(paintMap[vehicle.id]||'stock'));
 }
+
+function renderEventChips(){
+ for(const [cat,items] of Object.entries(EVENT_CATS)){
+   if(items.some(([id])=>id===eventType)){activeCat=cat;break;}
+ }
+ for(const tab of $('eventTabs').children)tab.classList.toggle('on',tab.dataset.cat===activeCat);
+ const box=$('eventChips');box.innerHTML='';
+ for(const [id,label] of EVENT_CATS[activeCat]){
+   const b=document.createElement('button');
+   b.type='button';b.className='eChip'+(id===eventType?' on':'');
+   b.dataset.ev=id;b.textContent=label;
+   b.onclick=()=>selectEvent(id);
+   box.append(b);
+ }
+}
+function paintDifficulty(){
+ for(const b of document.querySelectorAll('[data-diff]'))b.classList.toggle('on',b.dataset.diff===difficulty);
+}
+
 function buildShowroomControls(){
  const vStrip=$('vehicleStrip');vStrip.innerHTML='';
  for(const v of Object.values(VEHICLES)){
    const b=document.createElement('button');
    b.type='button';b.className='vChip';b.dataset.vid=v.id;
-   b.innerHTML='<i style="background:'+v.color+'"></i>'+titleParts[v.id].filter(Boolean).join(' ');
+   b.innerHTML='<i style="background:'+v.color+';color:'+v.color+'"></i>'+titleParts[v.id].filter(Boolean).join(' ');
    b.onclick=()=>{if(state!=='garage')return;$('vehicle').value=v.id;$('vehicle').dispatchEvent(new Event('change'));};
    vStrip.append(b);
  }
@@ -299,12 +389,26 @@ function buildShowroomControls(){
  for(const r of Object.values(ROUTES)){
    const b=document.createElement('button');
    b.type='button';b.className='tCard';b.dataset.rid=r.id;b.style.setProperty('--c',r.accent||'#6be8e7');
-   b.innerHTML='<b>'+r.name+'</b><span><em>'+(r.tag||'')+'</em>'+(r.length/1000).toFixed(1)+'k</span>';
+   b.innerHTML='<div><b>'+r.name+'</b><small>'+(r.tag||'')+' · '+(r.length/1000).toFixed(1)+'k</small></div>'+trackMiniSVG(r);
    b.onclick=()=>{
      if(isCupEvent())return;
      routeInfo=r;$('route').value=r.id;updateGarage();saveRaceSetup();
    };
    grid.append(b);
+ }
+ for(const tab of $('eventTabs').children){
+   tab.onclick=()=>{
+     activeCat=tab.dataset.cat;
+     const list=EVENT_CATS[activeCat];
+     if(!list.some(([id])=>id===eventType))selectEvent(list[0][0]);
+     else renderEventChips();
+   };
+ }
+ for(const d of document.querySelectorAll('[data-diff]')){
+   d.onclick=()=>{
+     $('difficulty').value=d.dataset.diff;
+     $('difficulty').dispatchEvent(new Event('change'));
+   };
  }
  for(const w of document.querySelectorAll('[data-weather]')){
    w.onclick=()=>{
@@ -313,16 +417,36 @@ function buildShowroomControls(){
      paintWeather();
    };
  }
+ for(const c of document.querySelectorAll('[data-cam]')){
+   c.onclick=()=>{
+     if(state!=='garage')return;
+     setCabinPreview(false);
+     const preset=CAM_PRESETS[c.dataset.cam];
+     if(!preset)return;
+     autoOrbit=false;$('orbitToggle').textContent='自动展示 · 关';$('orbitToggle').setAttribute('aria-pressed','false');
+     targetCam={...preset};orbitVel=0;
+     for(const x of document.querySelectorAll('[data-cam]'))x.classList.toggle('on',x===c);
+   };
+ }
+ for(const m of document.querySelectorAll('[data-mood]')){
+   m.onclick=()=>{
+     stage?.showroom.setMood(m.dataset.mood);
+     stage?.showroom.setAccent(routeInfo.accent||'#6be8e7');
+     for(const x of document.querySelectorAll('[data-mood]'))x.classList.toggle('on',x===m);
+   };
+ }
 }
 function paintTune(){
  const t=getTune(tuneId);
  $('tuneDesc').textContent=t.desc;
  for(const b of $('tuneStrip').children)b.classList.toggle('on',b.dataset.tune===t.id);
+ updateRadar();
 }
 function paintWeather(){
  const w=getWeather(weatherId);
  $('weatherHud').textContent=w.icon+' '+w.label;
  for(const b of document.querySelectorAll('[data-weather]'))b.classList.toggle('on',b.dataset.weather===w.id);
+ updateRadar();
 }
 function paintCareerBtn(){
  $('careerBtn').textContent='🏆 成就 '+profile.unlocked.length+'/'+ACHIEVEMENTS.length;
@@ -351,17 +475,102 @@ function openCareer(){
 }
 bind('careerBtn',openCareer);
 
+// Optical 3D Photo Mode Studio + High-DPI Poster Exporter
+function applyPhotoFilter(){
+ gameCanvas.style.filter=state==='photo'?(PHOTO_FILTERS[photoFilter]||''):'';
+}
+function openPhoto(){
+ if(!ready||state==='photo')return;
+ if(!$('modal').hidden)closeDialog();
+ modeBeforePhoto=state==='paused'||state==='help'?modeBeforeModal:state;
+ if(!['garage','race','countdown'].includes(modeBeforePhoto))modeBeforePhoto='garage';
+ state='photo';resetKeys();audioUpdate();
+ const inGar=modeBeforePhoto==='garage';
+ if(inGar){
+   setCabinPreview(false);
+   photoYaw=garageAngle;photoPitch=garagePitch;photoDist=7.2*garageZoom;
+ }else{
+   const baseYaw=Math.atan2(carRoot.quaternion.y,carRoot.quaternion.w)*2||0;
+   photoYaw=baseYaw+.55;photoPitch=.18;photoDist=6.8;
+ }
+ photoFov=44;photoRoll=0;
+ $('photoFov').value='44';$('photoRoll').value='0';
+ app.classList.add('photoMode');$('photoOverlay').hidden=false;
+ applyPhotoFilter();
+}
+function closePhoto(){
+ if(state!=='photo')return;
+ state=modeBeforePhoto;
+ app.classList.remove('photoMode');$('photoOverlay').hidden=true;
+ eye.up.set(0,1,0);gameCanvas.style.filter='';
+ camFresh=true;rafTime=0;audioUpdate();
+}
+bind('garagePhoto',openPhoto);
+bind('racePhoto',openPhoto);
+bind('photoExit',closePhoto);
+$('photoFov').oninput=e=>{photoFov=Number(e.target.value);};
+$('photoRoll').oninput=e=>{photoRoll=Number(e.target.value);};
+for(const b of $('filterStrip').children){
+ b.onclick=()=>{
+   photoFilter=b.dataset.filter;
+   for(const x of $('filterStrip').children)x.classList.toggle('on',x===b);
+   applyPhotoFilter();
+ };
+}
+bind('photoGridBtn',()=>{
+ photoGridOn=!photoGridOn;
+ $('photoGrid').hidden=!photoGridOn;
+ $('photoGridBtn').classList.toggle('active',photoGridOn);
+});
+bind('snapBtn',()=>{
+ if(state!=='photo'||!renderer)return;
+ renderFrame(0,1);
+ const w=gameCanvas.width,h=gameCanvas.height;
+ const out=document.createElement('canvas');out.width=w;out.height=h;
+ const c=out.getContext('2d');
+ if(PHOTO_FILTERS[photoFilter])c.filter=PHOTO_FILTERS[photoFilter];
+ c.drawImage(gameCanvas,0,0,w,h);
+ c.filter='none';
+ // Telemetry Poster Watermark Strip
+ const barH=Math.max(44,Math.round(h*.068));
+ const grad=c.createLinearGradient(0,h-barH*1.6,0,h);
+ grad.addColorStop(0,'rgba(5,12,18,0)');grad.addColorStop(1,'rgba(5,12,18,.86)');
+ c.fillStyle=grad;c.fillRect(0,h-barH*1.6,w,barH*1.6);
+ const padX=Math.round(w*.03),cy=h-Math.round(barH*.36);
+ c.fillStyle=routeInfo.accent||'#6be8e7';
+ c.fillRect(padX,cy-Math.round(barH*.42),4,Math.round(barH*.52));
+ c.fillStyle='#f2f9fb';
+ c.font='800 '+Math.round(barH*.36)+'px "Segoe UI","Microsoft YaHei",sans-serif';
+ const carLabel='XIAOMI '+titleParts[vehicle.id].filter(Boolean).join(' ');
+ c.fillText(carLabel,padX+14,cy);
+ c.fillStyle='#9ebbc4';
+ c.font='600 '+Math.round(barH*.24)+'px Consolas,"Microsoft YaHei",monospace';
+ const meta=(modeBeforePhoto==='garage'?'PERFORMANCE SHOWROOM':routeInfo.name+' · '+Math.round(Math.abs(player.v)*3.6)+' KM/H · '+getWeather(weatherId).label);
+ c.textAlign='right';
+ c.fillText(meta+'  |  NORDRUN 2.1',w-padX,cy);
+ // Shutter flash + download
+ const flash=document.createElement('div');flash.className='shutterFlash';app.append(flash);
+ setTimeout(()=>flash.remove(),450);
+ beep(true);haptic(25);
+ try{
+   const a=document.createElement('a');
+   a.download='nordrun-'+vehicle.id+'-'+Date.now()+'.png';
+   a.href=out.toDataURL('image/png');a.click();
+ }catch{}
+});
+
 function paintVehicleInfo(){
  const [name,trim]=titleParts[vehicle.id];
  $('vehicle').value=vehicle.id;
  $('modelName').textContent=name;$('modelTrim').textContent=trim;
+ $('driveBadge').textContent=vehicle.id==='su7'?'RWD':vehicle.id==='ultra'?'3-MOTOR AWD':vehicle.concept?'CONCEPT':'AWD';
  $('paintEnglish').textContent=vehicle.concept?'概念展车':vehicle.year+' 款';
  $('vehiclePower').textContent=vehicle.powerKw??'概念车';
  $('vehiclePower').parentElement.querySelector('small').hidden=vehicle.concept===true;
  $('motorLabel').textContent=vehicle.concept?'主动尾流控制':vehicle.drive;
  $('vehicleAccel').textContent=vehicle.zeroTo100.toFixed(2);$('vehicleTopSpeed').textContent=vehicle.topSpeed;
- $('accelLabel').textContent=vehicle.concept?'零百 · 游戏设定':'零百加速';
- $('speedLabel').textContent=vehicle.concept?'极速 · 游戏设定':'最高车速';
+ $('accelLabel').textContent=vehicle.concept?'零百 · 设定':'零百加速';
+ $('speedLabel').textContent=vehicle.concept?'极速 · 设定':'最高车速';
  $('barPower').style.width=(vehicle.powerKw?clamp(vehicle.powerKw/1150*100,18,100):98)+'%';
  $('barAccel').style.width=clamp((6.5-vehicle.zeroTo100)/4.8*100,18,100)+'%';
  $('barSpeed').style.width=clamp(vehicle.topSpeed/365*100,20,100)+'%';
@@ -403,7 +612,7 @@ function startDaily(){
  try{localStorage.setItem('nordrun.weather',weatherId);}catch{}
  paintWeather();
  $('vehicle').value=d.vehicleId;$('vehicle').dispatchEvent(new Event('change'));
- difficulty=d.difficulty;$('difficulty').value=difficulty;
+ difficulty=d.difficulty;$('difficulty').value=difficulty;paintDifficulty();
  try{localStorage.setItem('nordrun.difficulty',difficulty);}catch{}
  selectEvent(d.eventType);
  startRace();
@@ -419,10 +628,12 @@ function updateGarage(){
    mode='sprint';
  }
  $('route').disabled=isChamp;
- document.documentElement.style.setProperty('--accent',routeInfo.accent||'#6be8e7');
+ const accent=routeInfo.accent||'#6be8e7';
+ document.documentElement.style.setProperty('--accent',accent);
+ stage?.showroom.setAccent(accent);
  if(mapRoute!==routeInfo.id){
    selectTrack(routeInfo.id);mapRoute=routeInfo.id;roadMap=createMap(routeInfo);
-   roadMap.draw($('routeTrace').getContext('2d'),6,routeInfo.accent);
+   roadMap.draw($('routeTrace').getContext('2d'),6,accent);
    $('routeTrace').title=routeInfo.name+'路线图，橙色为隧道路段';
    for(const [i,option] of [...$('sector').options].entries()){
      const segment=routeInfo.practice[i];
@@ -432,13 +643,16 @@ function updateGarage(){
      (b.dataset.mode==='full'?routeInfo.length:routeInfo.sprint)/1000+' KM';
  }
  $('route').value=routeInfo.id;$('routeField').hidden=onRunway();
- $('routeTitle').textContent=routeInfo.name;
+ $('routeTitle').querySelector('span').textContent=routeInfo.name;
+ $('routeBadge').hidden=!profile.tracks.includes(routeInfo.id);
  const stars='★'.repeat(routeInfo.stars||3)+'☆'.repeat(5-(routeInfo.stars||3));
  $('routeMeta').textContent=(routeInfo.region||'')+' · '+(routeInfo.length/1000).toFixed(1)+' km · '+stars;
  for(const card of $('trackGrid').children){
    card.classList.toggle('on',card.dataset.rid===routeInfo.id);
    card.classList.toggle('disabled',isChamp);
  }
+ renderEventChips();
+ paintDifficulty();
  buttons.forEach(b=>{const active=mode===b.dataset.mode;b.classList.toggle('on',active);b.setAttribute('aria-pressed',String(active));});
  $('difficultyField').hidden=!['race','elimination','checkpoint','speedtrap','pursuit','racingline','championship','grandtour','drift'].includes(eventType);
  const testDrive=onRunway()||eventType==='freedrive';
@@ -479,6 +693,7 @@ function saveRaceSetup(){
 }
 for(const route of Object.values(ROUTES))$('route').add(new Option(route.name,route.id));
 buildShowroomControls();
+selectTrack(routeInfo.id);
 paintVehicleInfo();
 paintTune();
 paintWeather();
@@ -508,9 +723,9 @@ bind('quickAirfield',()=>selectEvent('airfield'));
 for(const b of document.querySelectorAll('[data-test-venue]'))b.onclick=()=>selectEvent(b.dataset.testVenue);
 $('sector').onchange=e=>{sector=e.target.value;saveRaceSetup();};
 try{const saved=localStorage.getItem('nordrun.difficulty');if(Object.hasOwn(paceSettings,saved))difficulty=saved;}catch{}
-$('difficulty').value=difficulty;
-$('difficulty').onchange=e=>{difficulty=e.target.value;try{localStorage.setItem('nordrun.difficulty',difficulty);}catch{}updateGarage();};
-updateGarage();
+$('difficulty').value=difficulty;paintDifficulty();
+$('difficulty').onchange=e=>{difficulty=e.target.value;paintDifficulty();try{localStorage.setItem('nordrun.difficulty',difficulty);}catch{}updateGarage();};
+renderEventChips();
 
 function resize(){
  if(!renderer)return;const w=app.clientWidth,h=app.clientHeight;
@@ -519,7 +734,7 @@ function resize(){
 }
 window.addEventListener('resize',resize);
 function toggleShell(racing){
- for(const id of ['shade','garageInfo','raceDock','garageFoot'])$(id).hidden=racing;
+ for(const id of ['shade','garageInfo','raceDock','garageFoot','camDock'])$(id).hidden=racing;
  $('hud').hidden=!racing;$('pauseBtn').hidden=!racing;app.classList.toggle('racing',racing);
 }
 function closeDialog(){ $('modal').hidden=true; }
@@ -531,13 +746,13 @@ function dialog(title,html,acts){
 function overlayResume(){state=modeBeforeModal;closeDialog();rafTime=0;audioUpdate();}
 function help(){
  if(!$('modal').hidden||!ready)return;modeBeforeModal=state;state='help';
- dialog('驾驶操作','<div class="rows"><div>加速 / 刹车<b>W / S　或 ↑ / ↓</b></div><div>倒车<b>停稳后继续按住 S 或 ↓</b></div><div>左转 / 右转<b>A / D　或 ← / →</b></div><div>手刹 / 起漂<b>空格</b></div><div>尾翼 / 车灯 / 视角<b>R / L / C</b></div><div>幽灵车<b>G 显示 / 隐藏</b></div><div>暂停 / 继续<b>Esc 或 P</b></div><div>手柄<b>RT 油门 · LT 刹车 · A 手刹 · X Boost · Y 视角 · RB 尾翼 · Start 暂停</b></div></div><p>入弯前先刹车，弯中轻点方向，急弯短按手刹起漂可触发连击并缩短 Boost 冷却。</p><details><summary>车辆与赛道资料</summary><p>2024 Xiaomi SU7 Max 三维模型由 <a href="https://sketchfab.com/3d-models/2024-xiaomi-su7-max-db30dd1e254243b4ba002c6ce65df052" target="_blank" rel="noopener">Ddiaz Design</a> 制作，依 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a> 使用。其余原创赛道、天气、漂移与调校系统均为本游戏原创扩展。</p><p>纽北线路据 <a href="https://github.com/maciejb2k/nurburgring-nordschleife-geojson" target="_blank" rel="noopener">maciejb2k</a> 轨迹，环境素材来自 <a href="https://polyhaven.com/a/kloppenheim_03" target="_blank" rel="noopener">Poly Haven</a> 与 <a href="https://opengameart.org/content/high-res-tree-textures" target="_blank" rel="noopener">rubberduck</a>（CC0）。</p></details>',[['返回',overlayResume]]);
+ dialog('驾驶操作','<div class="rows"><div>加速 / 刹车<b>W / S　或 ↑ / ↓</b></div><div>倒车<b>停稳后继续按住 S 或 ↓</b></div><div>左转 / 右转<b>A / D　或 ← / →</b></div><div>手刹 / 起漂<b>空格</b></div><div>尾翼 / 车灯 / 视角<b>R / L / C</b></div><div>光学摄影模式<b>F（展厅与赛中均可定格）</b></div><div>幽灵车<b>G 显示 / 隐藏</b></div><div>暂停 / 继续<b>Esc 或 P</b></div><div>手柄<b>RT 油门 · LT 刹车 · A 手刹 · X Boost · Y 视角 · RB 尾翼 · Start 暂停</b></div></div><p>入弯前先刹车，弯中轻点方向，急弯短按手刹起漂可触发连击并缩短 Boost 冷却。赛后可查看完整速度遥测曲线。</p><details><summary>车辆与赛道资料</summary><p>2024 Xiaomi SU7 Max 三维模型由 <a href="https://sketchfab.com/3d-models/2024-xiaomi-su7-max-db30dd1e254243b4ba002c6ce65df052" target="_blank" rel="noopener">Ddiaz Design</a> 制作，依 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a> 使用。其余原创赛道、天气、漂移、光学摄影与遥测系统均为本游戏原创扩展。</p><p>纽北线路据 <a href="https://github.com/maciejb2k/nurburgring-nordschleife-geojson" target="_blank" rel="noopener">maciejb2k</a> 轨迹，环境素材来自 <a href="https://polyhaven.com/a/kloppenheim_03" target="_blank" rel="noopener">Poly Haven</a> 与 <a href="https://opengameart.org/content/high-res-tree-textures" target="_blank" rel="noopener">rubberduck</a>（CC0）。</p></details>',[['返回',overlayResume]]);
 }
 bind('help',()=>{
  help();
  if(touchDevice&&state==='help'){
    const rows=$('dialogBody').querySelector('.rows');
-   rows.innerHTML='<div>转向<b>左手按住或横滑方向条</b></div><div>转向幅度<b>靠近中间微调，靠近两端打满</b></div><div>加速 / 刹车 / 手刹<b>右手按住踏板</b></div><div>倒车<b>停稳后继续按住刹车</b></div><div>回正<b>松开方向条</b></div>';
+   rows.innerHTML='<div>转向<b>左手按住或横滑方向条</b></div><div>转向幅度<b>靠近中间微调，靠近两端打满</b></div><div>加速 / 刹车 / 手刹<b>右手按住踏板</b></div><div>倒车<b>停稳后继续按住刹车</b></div><div>摄影模式<b>点击 📷 摄影 自由运镜导出海报</b></div>';
  }
  if(state==='help'&&supportsBoost(vehicle.id)){
    $('dialogBody').querySelector('.rows').insertAdjacentHTML('beforeend','<div>一键 Boost<b>'+(touchDevice?'轻点 BOOST':'按 B')+'，再按结束</b></div>');
@@ -554,11 +769,13 @@ function recoverCar(){
  }
 }
 function pause(){
+ if(state==='photo'){closePhoto();return;}
  if(state==='paused'){overlayResume();return;}
  if(!['race','countdown'].includes(state))return;
  modeBeforeModal=state;state='paused';
- dialog(inTestDrive()?'试驾已暂停':'比赛已暂停','<p>'+(onRunway()?'机场性能测试':routeInfo.name+' · '+section(player.s)[1])+'　·　'+timeString(elapsed)+'</p><p><label>画质　<select id="qualityPause" class="quality"></select></label></p>'+(modeBeforeModal==='race'&&!onRunway()?'<button class="small" id="recover">移回赛道</button>':''),[['继续驾驶',overlayResume],['重新发车',startRace],inTestDrive()?['结束并查看报告',()=>resultDialog('试驾报告',[])]:['返回车库',garage]]);
+ dialog(inTestDrive()?'试驾已暂停':'比赛已暂停','<p>'+(onRunway()?'机场性能测试':routeInfo.name+' · '+section(player.s)[1])+'　·　'+timeString(elapsed)+'</p><p><label>画质　<select id="qualityPause" class="quality"></select></label></p>'+(modeBeforeModal==='race'&&!onRunway()?'<button class="small" id="recover">移回赛道</button>':'')+'<button class="small" id="pausePhoto">📷 打开光学摄影模式</button>',[['继续驾驶',overlayResume],['重新发车',startRace],inTestDrive()?['结束并查看报告',()=>resultDialog('试驾报告',[])]:['返回车库',garage]]);
  if($('recover'))$('recover').onclick=recoverCar;
+ if($('pausePhoto'))$('pausePhoto').onclick=openPhoto;
  const select=$('qualityPause');select.innerHTML=$('qualityGarage').innerHTML;select.value=quality;select.onchange=changeQuality;
 }
 function changeQuality(event){
@@ -576,16 +793,19 @@ function applyGraphics(){
 bind('pauseBtn',pause);
 
 function garage(){
+ if(state==='photo')closePhoto();
  demoControls?.reset();setLamps(false);fx?.reset();closeDialog();resetKeys();
  state='garage';if(ghostCar)ghostCar.visible=false;toggleShell(false);
  stage.garage.add(carRoot);carRoot.position.set(0,.015,0);carRoot.rotation.set(0,0,0);
- eye.clearViewOffset();camFresh=true;
+ eye.up.set(0,1,0);eye.clearViewOffset();camFresh=true;
  if(ready){updateGarage();paintDaily();paintCareerBtn();}
  audioUpdate();
 }
 
 function startRace(){
- if(!ready)return;setCabinPreview(false);closeDialog();resetKeys();toggleShell(true);
+ if(!ready)return;
+ if(state==='photo')closePhoto();
+ setCabinPreview(false);closeDialog();resetKeys();toggleShell(true);
  if(isCupEvent()){
    season=activeSeason()??newChampionship(difficulty,vehicle.id,carNames,cupType());
    saveSeason(season);
@@ -599,6 +819,7 @@ function startRace(){
  gateIndex=0;deadline=0;gateBonuses=[];radarSpeeds=[];radarTarget=0;rounds=[];gates=[];
  boost=newBoost();inputs.boost=false;
  driftState=createDrift();driftGoal=eventType==='drift'?driftTarget(total-startDistance,difficulty):0;
+ raceTrace=createTrace();
  runTopSpeed=0;careerRecorded=false;fx?.reset();
  pursuit=eventType==='pursuit'?pursuitPlan(vehicle,difficulty):null;
  racingLine=eventType==='racingline'?racingLinePlan(total,difficulty):null;
@@ -617,6 +838,7 @@ function startRace(){
  }
  state='countdown';remaining=3;elapsed=0;viewMode=freeDrive()?3:0;alertLife=0;wasOff=false;
  Object.assign(player,{s:hasRivals()?-42:startDistance,lane:hasRivals()?2.25:0,v:0,gear:1,reverseHold:0,h:0,steer:0,roll:0,pitch:0,yawRate:0,slip:0,finish:null,contact:0});
+ sampleTrace(raceTrace,0,0,{});
  (onRunway()?runwayScene:worlds.actors).add(carRoot);
  stage.sprintFinish.visible=!onRunway()&&total<LENGTH;
  if(stage.sprintFinish.visible)place(stage.sprintFinish,total,0);
@@ -639,7 +861,7 @@ function startRace(){
  $('ghostToggle').hidden=!ghostEvent;paintGhostToggle();if(ghostCar)ghostCar.visible=false;
  $('driftHud').hidden=true;$('speedWarp').style.opacity='0';
  for(const car of [player,...rivals])remember(car);
- camFresh=true;eye.clearViewOffset();eye.updateProjectionMatrix();rafTime=0;uiTick=1;showWing();paintWeather();beep();updateHUD();renderFrame(0,1);
+ eye.up.set(0,1,0);camFresh=true;eye.clearViewOffset();eye.updateProjectionMatrix();rafTime=0;uiTick=1;showWing();paintWeather();beep();updateHUD();renderFrame(0,1);
 }
 bind('startBtn',startRace);
 
@@ -707,6 +929,7 @@ function resultDialog(title,rows,promote=false,won=promote,meta={}){
  }
  if(driftState.total>0&&eventType!=='drift')rows.push(resultRow('本场漂移分',driftState.total+' 分'));
  if(boost.uses)rows.push(resultRow('Boost 使用',boost.uses+' 次'));
+ const chartHtml=renderTraceSVG(raceTrace,routeInfo.accent||'#6be8e7');
  const actions=[['再跑一次',startRace],[inTestDrive()?'回车库换车':'返回车库',garage]];
  const selector=$('difficulty'),next=selector.options[selector.selectedIndex+1];
  if(promote&&next){
@@ -714,11 +937,12 @@ function resultDialog(title,rows,promote=false,won=promote,meta={}){
      selector.value=next.value;selector.dispatchEvent(new Event('change'));startRace();
    }]);
  }
- dialog(title,'<div class="rows">'+rows.join('')+'</div>'+comparison,actions);
+ dialog(title,'<div class="rows">'+rows.join('')+'</div>'+chartHtml+comparison,actions);
 }
 
 function finishChampionship(){
  bankDrift(driftState);
+ sampleTrace(raceTrace,elapsed+.5,player.v,{});
  const field=[{name:PLAYER,t:player.finish,s:total},...rivals.map(r=>({name:r.name,t:r.finish??Infinity,s:r.s}))]
    .sort((a,b)=>(a.t-b.t)||(b.s-a.s));
  const place=field.findIndex(e=>e.name===PLAYER)+1,roundNum=season.round+1,ptsEarned=POINTS[place-1]??0;
@@ -751,12 +975,13 @@ function finishChampionship(){
    actions.push(['下一站 · '+nextRoute.name,startRace],['返回车库',garage]);
  }
  logCareer({finished:true,won:place===1,champWon});
- dialog(title,'<div class="rows">'+rows.join('')+'</div>',actions);
+ dialog(title,'<div class="rows">'+rows.join('')+'</div>'+renderTraceSVG(raceTrace,routeInfo.accent||'#6be8e7'),actions);
 }
 
 function finish(){
  player.finish=elapsed;
  bankDrift(driftState);
+ sampleTrace(raceTrace,elapsed+.5,player.v,{});
  if(pursuit||racingLine){
    const qualified=!racingLine||racingLine.hits>=racingLine.required;
    const score=elapsed+(racingLine?racingLine.misses*MISS_SECONDS:0);
@@ -941,7 +1166,11 @@ function step(dt){
  runTopSpeed=Math.max(runTopSpeed,Math.abs(p.v)*3.6);
  if(ghostRec)recordGhost(ghostRec,elapsed,p);
  if(p.gear===-1)endBoost(boost,elapsed);
- if(onRunway()){sampleTelemetry(driveStats,p,dt,inputs);advanceRunway(dt);return;}
+ if(onRunway()){
+   sampleTelemetry(driveStats,p,dt,inputs);
+   sampleTrace(raceTrace,elapsed,p.v,{boost:inputs.boost,brake:brakeLights()});
+   advanceRunway(dt);return;
+ }
  if(grass&&!wasOff&&p.v>8)announce('驶上草地',.85);wasOff=grass;
  if(pursuit)stepPursuitTarget(rivals[0],pursuit,dt);
  else aiStep(dt);
@@ -950,6 +1179,7 @@ function step(dt){
  if(hit.wall)p.h=damp(p.h,0,12,dt);
  if(!p.contact&&(hit.touched||hit.wall)){p.contact=.8;haptic(35);announce(hit.touched?'车身接触':'擦碰护栏',.75);}
  stepDrift(driftState,p,inputs,grass,hit,dt);
+ sampleTrace(raceTrace,elapsed,p.v,{boost:inputs.boost&&inputs.gas,drift:driftState.active,brake:brakeLights()});
  if(driftState.boostCredit>0&&boost.ready>elapsed){
    boost.ready=Math.max(elapsed,boost.ready-driftState.boostCredit);
  }
@@ -1035,8 +1265,38 @@ function cornerHint(){
  return '';
 }
 
+function updateRaceTower(){
+ const tower=$('raceTower');
+ const show=hasRivals()&&(state==='race'||state==='countdown');
+ tower.hidden=!show;
+ if(!show)return;
+ const field=[{name:'你',s:player.s,finish:player.finish,me:true},...rivals.map(r=>({name:r.name,s:r.s,finish:r.finish,me:false}))]
+   .sort((a,b)=>((a.finish??Infinity)-(b.finish??Infinity))||(b.s-a.s));
+ const leaderS=field[0].s;
+ tower.innerHTML=field.map((d,i)=>{
+   const gap=i===0?'LEAD':'+'+Math.max(0,Math.round(leaderS-d.s))+'m';
+   return `<div class="towerRow${d.me?' me':''}"><span class="pos">P${i+1}</span><span class="drv">${d.name}</span><span class="gap">${gap}</span></div>`;
+ }).join('');
+}
+
+function updateStartLights(){
+ const show=state==='countdown'||(state==='race'&&elapsed<.82);
+ $('startGantry').hidden=!show;
+ if(!show)return;
+ if(state==='countdown'){
+   const lit=clamp(Math.ceil((3-remaining)/.55),0,5);
+   lightPodEls.forEach((el,i)=>{el.className=i<lit?'red':'';});
+   $('count').textContent=String(Math.ceil(remaining));
+ }else{
+   lightPodEls.forEach(el=>{el.className='goLight';});
+   $('count').textContent='GO!';
+ }
+}
+
 function updateHUD(){
  paintBoost();
+ updateStartLights();
+ updateRaceTower();
  const challenge=Object.hasOwn(challengeBriefs,eventType),timed=eventType==='checkpoint';
  const count=eventType==='time'?Math.min(splits.length+1,3)+'/3':gateIndex+'/'+gates.length;
  $('position').classList.remove('behind','ahead');
@@ -1089,19 +1349,31 @@ function updateHUD(){
  const drafting=state==='race'&&inputs.draft>.2;
  $('draftBadge').hidden=!drafting;
  if(drafting)$('draftBadge').textContent='尾流 '+Math.round(inputs.draft*100)+'%';
+
+ // 240° Radial Cockpit Dial + Pedal Bars + G-Sphere
  const kph=Math.round(Math.abs(player.v)*3.6);
  $('speed').textContent=kph;
- const arcFrac=clamp(kph/(vehicle.topSpeed*1.04),0,1);
- const arc=$('speedArc');
- arc.setAttribute('stroke-dashoffset',String((134*(1-arcFrac)).toFixed(1)));
- arc.setAttribute('stroke',peakPower?'#ffb25f':braking?'#ff956d':drafting?'#b79cff':'var(--aqua)');
- $('power').style.width=(braking||peakPower?100:tractionInput()?clamp(100-Math.abs(player.v)*.48,35,100):9)+'%';
- $('power').style.background=peakPower?'#ffb25f':braking?'#ff956d':drafting&&tractionInput()?'#b79cff':'var(--aqua)';
+ const speedFrac=clamp(kph/(vehicle.topSpeed*1.04),0,1);
+ const sArc=$('speedArc');
+ sArc.setAttribute('stroke-dashoffset',String((232*(1-speedFrac)).toFixed(1)));
+ sArc.setAttribute('stroke',peakPower?'#ffb25f':braking?'#ff7a59':drafting?'#b79cff':'var(--aqua)');
+
+ const regenActive=!tractionInput()&&!braking&&kph>12;
+ const pwrFrac=(braking||peakPower?1:tractionInput()?clamp(1-Math.abs(player.v)*.0048,.35,1):regenActive?.28:.06);
+ const pArc=$('powerArc');
+ pArc.setAttribute('stroke-dashoffset',String((205*(1-pwrFrac)).toFixed(1)));
+ pArc.setAttribute('stroke',peakPower?'#ffb25f':braking?'#ff7a59':drafting&&tractionInput()?'#b79cff':regenActive?'#38e89e':'#5cf2de');
+
+ $('pedGas').style.height=Math.round(Number(inputs.gas||0)*100)+'%';
+ $('pedBrake').style.height=Math.round(Math.max(Number(inputs.brake||0),Number(inputs.handbrake||0))*100)+'%';
+
  const gx=clamp((player.roll||0)*58,-1,1),gy=clamp(-(player.pitch||0)*52,-1,1);
  $('gDot').style.left=(50+gx*36)+'%';$('gDot').style.top=(50+gy*36)+'%';
+ $('gVal').textContent=(Math.hypot(gx,gy)*1.4).toFixed(1)+'G';
+
  const warp=$('speedWarp');
  warp.classList.toggle('boost',Boolean(peakPower));
- warp.style.opacity=state==='race'?String((peakPower?.82:clamp((kph-195)/155,0,.72)).toFixed(2)):'0';
+ warp.style.opacity=state==='race'?String((peakPower?.84:clamp((kph-195)/155,0,.72)).toFixed(2)):'0';
  $('progress').style.width=clamp((player.s-startDistance)/(total-startDistance)*100,0,100)+'%';
  if(onRunway()){
    $('metricLabel').textContent='零百 / S';$('position').textContent=runwayTrial.hundred===null?'—':runwayTrial.hundred.toFixed(2);
@@ -1117,24 +1389,55 @@ function updateHUD(){
    }
    const sc=section(freeDrive()?player.s:Math.max(0,player.s));$('sectionName').textContent=sc[1];$('sectionCn').textContent=sc[2];
  }
- const hint=cornerHint();$('cornerHint').hidden=!hint;$('cornerHint').textContent=hint;
- $('count').textContent=state==='countdown'?Math.ceil(remaining):'';
+ const hint=cornerHint();
+ $('cornerHint').hidden=!hint;$('cornerHint').textContent=hint;
+ $('cornerHint').classList.toggle('sharp',hint.includes('急弯'));
  $('alert').hidden=alertLife<=0;$('alert').textContent=alertText;drawMap();
 }
 
 function renderFrame(dt,alpha=1){
- const inGarage=state==='garage'||state==='help'&&modeBeforeModal==='garage',portrait=eye.aspect<1;
+ studioTime+=dt;
+ const inPhoto=state==='photo';
+ const inGarage=state==='garage'||state==='help'&&modeBeforeModal==='garage'||(inPhoto&&modeBeforePhoto==='garage');
+ const portrait=eye.aspect<1;
+
  if(inGarage){
    wing=damp(wing,wingOpen?1:0,4.2,dt);
-   if(autoOrbit&&!drag&&!previewCabin)garageAngle+=dt*.22;
+   stage.showroom.update(dt,studioTime);
+   if(!inPhoto){
+     if(targetCam){
+       garageAngle=turnToward(garageAngle,targetCam.angle,6.5,dt);
+       garagePitch=damp(garagePitch,targetCam.pitch,6.5,dt);
+       garageZoom=damp(garageZoom,targetCam.zoom,6.5,dt);
+     }else if(!drag){
+       if(Math.abs(orbitVel)>.001){garageAngle+=orbitVel*dt;orbitVel*=Math.exp(-4.5*dt);}
+       else if(autoOrbit&&!previewCabin)garageAngle+=dt*.22;
+     }
+   }
  }
  demoControls?.update(inTestDrive()&&(state==='race'||state==='countdown'));
  model.updateWing(wing);
  const car=present(player,alpha);
  const reversing=!inGarage&&player.gear===-1;
- model.cockpit(inGarage?previewCabin:!reversing&&viewMode===3);
+ model.cockpit(inGarage?(previewCabin&&!inPhoto):(!inPhoto&&!reversing&&viewMode===3));
  model.suspension(inGarage?0:car.pitch,inGarage?0:car.roll);
  model.drive(inGarage?0:car.v,inGarage?0:car.steer,state==='race'&&brakeLights(),state==='race'?dt:0,reversing);
+
+ if(inPhoto){
+   eye.clearViewOffset();eye.near=.08;eye.fov=photoFov;
+   eye.far=inGarage?400:(onRunway()||routeInfo.id==='nord'?1450:7000);
+   const rollRad=photoRoll*Math.PI/180;
+   const target=inGarage?new T.Vector3(0,.65,0):carRoot.position.clone().add(new T.Vector3(0,.72,0));
+   const horiz=Math.cos(photoPitch)*photoDist;
+   eye.position.set(target.x+Math.sin(photoYaw)*horiz,target.y+Math.sin(photoPitch)*photoDist,target.z+Math.cos(photoYaw)*horiz);
+   eye.up.set(Math.sin(rollRad),Math.cos(rollRad),0);
+   eye.lookAt(target);
+   eye.updateProjectionMatrix();
+   renderer.render(inGarage?stage.garage:raceScene,eye);
+   return;
+ }
+
+ eye.up.set(0,1,0);
  if(inGarage&&previewCabin){
    eye.clearViewOffset();eye.position.copy(model.cockpitEye()).add(carRoot.position);
    look.copy(eye.position).addScaledVector(lookDirection,18);eye.lookAt(look);eye.near=.035;eye.fov=portrait?82:68;
@@ -1142,9 +1445,9 @@ function renderFrame(dt,alpha=1){
  }
  if(inGarage){
    eye.near=.12;const w=app.clientWidth,h=app.clientHeight;
-   const distance=portrait?Math.max(7.4,7.5/eye.aspect):Math.max(7.2,10.2/eye.aspect);
+   const distance=(portrait?Math.max(7.2,7.4/eye.aspect):Math.max(7.0,9.9/eye.aspect))*garageZoom;
    eye.fov=36;eye.setViewOffset(w,h,0,portrait?h*.25:0,w,h);
-   eye.position.set(Math.sin(garageAngle)*distance,.58+distance*Math.sin(garagePitch),Math.cos(garageAngle)*distance);eye.lookAt(0,.62,0);
+   eye.position.set(Math.sin(garageAngle)*distance,.56+distance*Math.sin(garagePitch),Math.cos(garageAngle)*distance);eye.lookAt(0,.62,0);
    renderer.render(stage.garage,eye);return;
  }
  const road=onRunway()?placeOnRunway(carRoot,car.s,car.lane,.018,car.h):place(carRoot,car.s,car.lane,.018,car.h);
@@ -1225,6 +1528,7 @@ function pollGamepad(){
  const edge=i=>Boolean(btn(i)&&!pad.prev[i]);
  const eA=edge(0),eB=edge(1),eX=edge(2),eY=edge(3),eRB=edge(5),eStart=edge(9);
  for(let i=0;i<gp.buttons.length;i++)pad.prev[i]=Boolean(gp.buttons[i]?.pressed);
+ if(state==='photo'){if(eB||eStart)closePhoto();return;}
  if(eStart&&['race','countdown','paused'].includes(state))pause();
  else if(!$('modal').hidden){
    if(eA)$('primary').click();
@@ -1261,22 +1565,27 @@ function frame(t){
  stepToast(dt);
  if(['race','countdown'].includes(state)){
    simAcc+=dt;while(simAcc>=PHYSICS_DT){step(PHYSICS_DT);simAcc-=PHYSICS_DT;}
-   uiTick+=dt;if(uiTick>.065){updateHUD();audioUpdate();uiTick=0;}
+   uiTick+=dt;if(uiTick>.06){updateHUD();audioUpdate();uiTick=0;}
    if(raw>.032){pressureTime+=dt;recoveryTime=0;}else{pressureTime=Math.max(0,pressureTime-dt*.5);recoveryTime=raw<.019?recoveryTime+dt:0;}
    const {minScale,maxScale}=graphicsProfiles[quality];
    if(pressureTime>1.8&&pixelScale>minScale){pixelScale=Math.max(minScale,pixelScale-.12);pressureTime=0;renderer.setPixelRatio(displayRatio());}
    else if(recoveryTime>12&&pixelScale<maxScale){pixelScale=Math.min(maxScale,pixelScale+.065);recoveryTime=0;renderer.setPixelRatio(displayRatio());}
  }
- if(state==='garage')carRoot.visible=true;
- renderFrame(dt,state==='finished'?1:clamp(simAcc/PHYSICS_DT,0,1));
+ if(state==='garage'||(state==='photo'&&modeBeforePhoto==='garage'))carRoot.visible=true;
+ renderFrame(dt,state==='finished'||state==='photo'?1:clamp(simAcc/PHYSICS_DT,0,1));
 }
 
 window.addEventListener('keydown',e=>{
  if(!ready||e.altKey||e.ctrlKey||e.metaKey)return;
  if(e.code!=='Escape'&&e.target.closest?.('input, select, textarea, [contenteditable=true]'))return;
+ if(state==='photo'){
+   if(e.code==='Escape'||e.code==='KeyF'||e.code==='KeyP'){e.preventDefault();closePhoto();}
+   return;
+ }
  const key=keyMap[e.code];if(key&&!$('modal').hidden)return;
  if(key&&['countdown','race'].includes(state)){e.preventDefault();if(!e.repeat){heldKeys.add(e.code);syncKeys();}return;}if(e.repeat)return;
  if(e.code==='KeyR'){changeWing();}
+ else if(e.code==='KeyF'&&['garage','race','countdown'].includes(state)){e.preventDefault();openPhoto();}
  else if(e.code==='KeyC'&&state==='race')$('camera').click();
  else if(e.code==='KeyB'&&state==='race'){e.preventDefault();useBoost();}
  else if(e.code==='KeyG')toggleGhost();
@@ -1317,21 +1626,54 @@ for(const b of pedals){
 }
 if(touchDevice)$('camera').textContent='视角';
 window.nordBack=()=>{
+ if(state==='photo'){closePhoto();return true;}
  if(state==='help'||state==='paused'){overlayResume();return true;}
  if(state==='race'||state==='countdown'){pause();return true;}
  if(state==='finished'){garage();return true;}
  if(state==='garage'&&previewCabin){setCabinPreview(false);return true;}
  return false;
 };
-gameCanvas.addEventListener('pointerdown',e=>{if(state!=='garage'||previewCabin)return;drag={x:e.clientX,y:e.clientY};gameCanvas.setPointerCapture(e.pointerId);});
-gameCanvas.addEventListener('pointermove',e=>{if(!drag)return;garageAngle-=(e.clientX-drag.x)*.009;garagePitch=clamp(garagePitch+(e.clientY-drag.y)*.004,.05,.59);drag={x:e.clientX,y:e.clientY};});
+
+// Interactive Orbit + Inertia + Wheel Zoom for both Showroom and Photo Studio
+gameCanvas.addEventListener('pointerdown',e=>{
+ if(state==='photo'){
+   drag={x:e.clientX,y:e.clientY,photo:true};gameCanvas.setPointerCapture(e.pointerId);return;
+ }
+ if(state!=='garage'||previewCabin)return;
+ targetCam=null;orbitVel=0;
+ drag={x:e.clientX,y:e.clientY,t:performance.now(),photo:false};
+ gameCanvas.setPointerCapture(e.pointerId);
+});
+gameCanvas.addEventListener('pointermove',e=>{
+ if(!drag)return;
+ const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+ if(drag.photo){
+   photoYaw-=dx*.0085;
+   photoPitch=clamp(photoPitch+dy*.005,.02,.78);
+   drag.x=e.clientX;drag.y=e.clientY;
+   return;
+ }
+ const now=performance.now(),dt=Math.max(.004,(now-drag.t)/1000);
+ garageAngle-=dx*.009;
+ garagePitch=clamp(garagePitch+dy*.004,.05,.58);
+ orbitVel=clamp(-dx*.009/dt,-4,4);
+ drag.x=e.clientX;drag.y=e.clientY;drag.t=now;
+});
 for(const ev of ['pointerup','pointercancel','lostpointercapture'])gameCanvas.addEventListener(ev,()=>drag=null);
+gameCanvas.addEventListener('wheel',e=>{
+ if(state==='photo'){
+   e.preventDefault();photoDist=clamp(photoDist+e.deltaY*.004,3.8,15);
+ }else if(state==='garage'&&!previewCabin){
+   e.preventDefault();targetCam=null;garageZoom=clamp(garageZoom+e.deltaY*.0006,.68,1.32);
+ }
+},{passive:false});
+
 document.addEventListener('visibilitychange',()=>{if(document.hidden){resetKeys();if(state==='race'||state==='countdown')pause();}rafTime=0;});
 window.addEventListener('blur',()=>{resetKeys();if(state==='race'||state==='countdown')pause();});
 
 async function boot(){
  renderer=new T.WebGLRenderer({canvas:gameCanvas,antialias:true,powerPreference:'high-performance'});
- renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.04;
+ renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.05;
  resize();
  [stage,model]=await Promise.all([setupStage(renderer),carModel(modelBytes)]);
  carRoot.add(model.object);
