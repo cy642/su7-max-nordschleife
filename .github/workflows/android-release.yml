@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'APK version name (e.g. 2.1.0)'
+        description: 'APK version name (e.g. 3.0.0)'
         required: false
-        default: '2.1.0'
+        default: '3.0.0'
 
 permissions:
   contents: write
@@ -70,23 +70,22 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          NOTES="北环竞速 HYPER 2.1 前端视觉与交互大升级：
-          - **3D 性能展厅工坊**：全新环形精密刻度转台、顶部阵列柔光箱、360° 曲面光肋与体积光浮尘，支持 4 组电影机位预设与 3 款影棚光效（极夜 / 冰川 / 暖金）。
-          - **五维 SVG 性能雷达与零下拉竞赛台**：车库实时绘制极速/加速/制动/抓地/气动五维雷达图（随调校、尾翼与天气动态变形），9 张赛道卡片内嵌微缩路线轮廓。
-          - **240° 数字座舱 HUD 与 F1 发车灯阵**：新增 F1 五红灯顺序发车龙门架、P1–P6 实时名次差距塔、240° 双环动态功率/能量回收仪表、踏板开度柱与 2D G 值球。
-          - **3D 光学摄影工坊与赛后遥测曲线**：车库与赛中随时开启摄影模式（焦距/倾角/五款滤镜/三分构图线）并一键导出高清数据海报；赛后结算自动生成全程车速与 Boost/漂移 SVG 遥测折线图。
-          - **双通道在线热更新**：已安装 2.0.0 的安卓设备可直接在车库右下角一键在线热更新至 2.1.0，无需重装 APK。"
+          NOTES="北环竞速 HYPER 3.0 拟真驾控与高粘性成长大版本：
+          - **拟真电控与热力学系统**：四轮实时胎温与抓地力窗口（冷胎/最佳/过热）、碳陶刹车盘热衰减、三挡电控模式（SPORT / TRACK / MASTER）、KERS 动能回收缩短 Boost 冷却。
+          - **3D 感官沉浸升级**：持久沥青轮胎黑印、碰撞金属火花粒子、路肩与高速镜头物理震颤、多谐波碳化硅电驱声浪与碰撞音效、3D 动态变色刹车走线引导（I 键开关）。
+          - **玩了还想玩的核心循环**：F1 完美弹射起步小游戏、赛中即时特技连击流（贴身超车/精准弯心/极速突破）、车手等级段位与 CR 积分经济、四维性能改装工坊（电驱/碳陶制动/半热熔胎/空力套件 Lv.0→Lv.3）、3 项动态悬赏合约、以及每场 3 次的 ⏪ 3 秒时空回溯（Backspace）。
+          - **双通道在线热更新**：已安装 2.0.0 / 2.1.0 的安卓设备可直接在车库右下角一键在线热更新至 3.0.0，无需重装 APK。"
           if [ "${SIGNED_RELEASE}" != "true" ]; then
             NOTES="${NOTES}
 
-          > 提示：如手机上已安装 2.0.0，可直接在游戏内点击右下角「检查更新 / 更新到 在线新版」热更新；如从 1.6.1 及更早版本升级，请先卸载旧版后再安装 2.1.0。"
+          > 提示：如手机上已安装 2.0.0 或 2.1.0，可直接在游戏内点击右下角「检查更新 / 更新到 在线新版」热更新至 3.0.0。"
           fi
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
             gh release upload "${GITHUB_REF_NAME}" "Nordrun-${APK_VERSION}.apk" --clobber
             gh release edit "${GITHUB_REF_NAME}" --latest --notes "${NOTES}"
           else
             gh release create "${GITHUB_REF_NAME}" "Nordrun-${APK_VERSION}.apk" \
-              --title "北环竞速 ${APK_VERSION} · HYPER 2.1 超感车库与数字座舱" \
+              --title "北环竞速 ${APK_VERSION} · HYPER 3.0 拟真驾控与改装工坊" \
               --notes "${NOTES}" \
               --latest
           fi

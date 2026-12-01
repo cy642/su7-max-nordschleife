@@ -30,12 +30,13 @@ function updateSpeed(car, input, grade, shoulder, wing, vehicle, dt) {
   // Hold the standing start on a gradient until the driver commands movement.
   if (oldSpeed === 0 && !throttle) return 0;
   const setup = vehicle.physics;
-  const brakeScale = clamp(Number(input.brakeScale ?? 1), .5, 1.3);
-  const dragScale = clamp(Number(input.dragScale ?? 1), .7, 1.3);
-  const topScale = clamp(Number(input.topScale ?? 1), .85, 1.15);
+  const brakeScale = clamp(Number(input.brakeScale ?? 1), .5, 1.35);
+  const dragScale = clamp(Number(input.dragScale ?? 1), .65, 1.3);
+  const topScale = clamp(Number(input.topScale ?? 1), .85, 1.2);
+  const powerScale = clamp(Number(input.powerScale ?? 1), .85, 1.35);
   // More power for a rolling pass. Tyre-limited launch and the speed limiter still apply.
-  const power = setup.specificPower * (input.boost && supportsBoost(vehicle.id) ? 1.24 : 1);
-  const drive = Math.min(setup.launch, power / Math.max(1, oldSpeed));
+  const power = setup.specificPower * powerScale * (input.boost && supportsBoost(vehicle.id) ? 1.24 : 1);
+  const drive = Math.min(setup.launch * Math.sqrt(powerScale), power / Math.max(1, oldSpeed));
   const regen = throttle || brake || handbrake ? 0 : 1.15 * smoothstep(0, 7, oldSpeed);
   const draft = clamp(Number(input.draft || 0), 0, 1);
   const drag = (setup.drag * dragScale + wing * .000075) * oldSpeed ** 2 * (1 - .38 * draft) + .14 + grade * 9.81;
