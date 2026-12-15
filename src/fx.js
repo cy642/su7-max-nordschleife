@@ -43,23 +43,35 @@ export function createFX(parent){
 
   // 2. Persistent Asphalt Skidmarks (Ring Buffer)
   const SKID_COUNT=220;
-  const skidGeo=new T.PlaneGeometry(.34,1.25);
+  const skidGeo=new T.PlaneGeometry(.31,1);
   skidGeo.rotateX(-Math.PI/2);
-  const skidMat=new T.MeshBasicMaterial({color:0x0b0e12,transparent:true,opacity:.44,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2});
-  const skids=Array.from({length:SKID_COUNT},()=>{
-    const m=new T.Mesh(skidGeo,skidMat);
-    m.visible=false;
-    group.add(m);
-    return m;
-  });
-  let skidCursor=0,skidAcc=0;
-  const skidPos=new T.Vector3();
-  function stampSkid(carObj,side){
-    const m=skids[skidCursor];skidCursor=(skidCursor+1)%SKID_COUNT;
-    skidPos.set(side*.86,.045,-1.52).applyQuaternion(carObj.quaternion).add(carObj.position);
-    m.position.copy(skidPos);
-    m.quaternion.copy(carObj.quaternion);
-    m.visible=true;
+  const skidMat=new T.MeshBasicMaterial({color:0x0b0e12,transparent:true,opacity:.44,
+    depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2,side:T.DoubleSide,forceSinglePass:true});
+  const skids=new T.InstancedMesh(skidGeo,skidMat,SKID_COUNT);
+  skids.frustumCulled=false;skids.count=0;
+  skids.instanceMatrix.setUsage(T.DynamicDrawUsage);
+  group.add(skids);
+  let skidCursor=0,tracking=false;
+  const stamp=new T.Object3D(),prevTyres=[new T.Vector3(),new T.Vector3()];
+  function stampSkids(carObj){
+    for(let i=0;i<2;i++){
+      const prev=prevTyres[i];
+      wheelLocal.set(i?.86:-.86,.035,-1.52).applyQuaternion(carObj.quaternion).add(carObj.position);
+      const length=prev.distanceTo(wheelLocal);
+      if(tracking&&length<.48)continue;
+      if(tracking&&length<10){
+        stamp.position.lerpVectors(prev,wheelLocal,.5);
+        stamp.lookAt(wheelLocal);
+        stamp.scale.set(1,1,length+.035);
+        stamp.updateMatrix();
+        skids.setMatrixAt(skidCursor,stamp.matrix);
+        skidCursor=(skidCursor+1)%SKID_COUNT;
+        skids.count=Math.min(SKID_COUNT,skids.count+1);
+        skids.instanceMatrix.needsUpdate=true;
+      }
+      prev.copy(wheelLocal);
+    }
+    tracking=true;
   }
 
   // 3. Collision & Guardrail Metal Sparks (LineSegments with gravity)
@@ -91,51 +103,39 @@ export function createFX(parent){
     sparkLines.visible=true;
   }
 
-  // 4. 3D Dynamic Speed-Reactive Racing Line (Braking / Apex Guide)
-  const LINE_SEGS=34;
-  const lineGeo=new T.PlaneGeometry(.46,2.8);
-  lineGeo.rotateX(-Math.PI/2);
-  const lineNodes=Array.from({length:LINE_SEGS},()=>{
-    const mat=new T.MeshBasicMaterial({color:0x4ceee6,transparent:true,opacity:.55,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-3});
-    const m=new T.Mesh(lineGeo,mat);
-    m.visible=false;
-    group.add(m);
-    return {m,mat};
-  });
-  const lineColor=new T.Color();
-  const cAqua=new T.Color(0x4ceee6),cAmber=new T.Color(0xffb84d),cRed=new T.Color(0xff4242);
-
-  function updateRacingLine(enabled,sNow,speed,sampleFn,curvFn){
-    if(!enabled||!sampleFn||!curvFn){
-      for(const n of lineNodes)n.m.visible=false;
-      return;
+  // One instanced strip of open chevrons. Local +Z follows the road.
+  const lineGeo=new T.BufferGeometry();
+  lineGeo.setAttribute('position',new T.Float32BufferAttribute([
+    -.61,0,-1.25, 0,0,.33, .61,0,-1.25, .61,0,-.38, 0,0,1.24, -.61,0,-.38
+  ],3));
+  lineGeo.setIndex([0,1,5, 5,1,4, 1,2,3, 1,3,4]);
+  const lineMat=new T.MeshBasicMaterial({transparent:true,opacity:.74,depthWrite:false,toneMapped:false,
+    polygonOffset:true,polygonOffsetFactor:-3,side:T.DoubleSide,forceSinglePass:true});
+  const arrows=new T.InstancedMesh(lineGeo,lineMat,42);
+  arrows.frustumCulled=false;arrows.visible=false;
+  arrows.instanceMatrix.setUsage(T.DynamicDrawUsage);
+  group.add(arrows);
+  const arrow=new T.Object3D(),lineColor=new T.Color();
+  const aqua=new T.Color(0x40ffdd),amber=new T.Color(0xffbd3f),red=new T.Color(0xff3525);
+  let lastGuide;
+  function updateRacingLine(guide,speed){
+    arrows.visible=Boolean(guide?.nodes.length);
+    if(!arrows.visible||lastGuide===guide)return;
+    lastGuide=guide;
+    arrows.count=guide.nodes.length;
+    for(let i=0;i<arrows.count;i++){
+      const {point:p,allowed,distance}=guide.nodes[i];
+      arrow.position.set(p.x,p.y,p.z);
+      arrow.rotation.set(p.pitch,p.yaw,0,'YXZ');
+      arrow.updateMatrix();
+      arrows.setMatrixAt(i,arrow.matrix);
+      const v=speed-allowed;
+      if(v<-4)lineColor.copy(aqua).lerp(amber,T.MathUtils.clamp((v+11)/7,0,1));
+      else lineColor.copy(amber).lerp(red,T.MathUtils.clamp((v+4)/4,0,1));
+      arrows.setColorAt(i,lineColor.multiplyScalar(1-distance*.002));
     }
-    for(let i=0;i<LINE_SEGS;i++){
-      const ahead=14+i*4.4;
-      const p=sampleFn(sNow+ahead);
-      // Look slightly further ahead for bend severity to warn before turn-in
-      const kAhead=Math.max(Math.abs(curvFn(sNow+ahead+14,22)),Math.abs(curvFn(sNow+ahead+34,26)));
-      const bendDir=Math.sign(curvFn(sNow+ahead+18,22));
-      // Suggest slight inside-apex bias through curves
-      const idealLane=Math.abs(kAhead)>.005?-bendDir*Math.min(2.6,kAhead*145):0;
-      const safeV=kAhead>.002?Math.sqrt(12.2/Math.max(kAhead,.002)):140;
-      const excess=(speed-safeV)/Math.max(14,safeV*.45);
-      const node=lineNodes[i];
-      node.m.position.set(p.x-p.tz*idealLane,p.y+.07,p.z+p.tx*idealLane);
-      node.m.rotation.set(0,Math.atan2(p.tx,p.tz),0);
-      if(excess<=0){
-        lineColor.copy(cAqua);
-        node.mat.opacity=.36*(1-i/LINE_SEGS*.55);
-      }else if(excess<.65){
-        lineColor.copy(cAqua).lerp(cAmber,excess/.65);
-        node.mat.opacity=.58*(1-i/LINE_SEGS*.4);
-      }else{
-        lineColor.copy(cAmber).lerp(cRed,Math.min(1,(excess-.65)/.75));
-        node.mat.opacity=.78*(1-i/LINE_SEGS*.35);
-      }
-      node.mat.color.copy(lineColor);
-      node.m.visible=true;
-    }
+    arrows.instanceMatrix.needsUpdate=true;
+    arrows.instanceColor.needsUpdate=true;
   }
 
   // 5. 3D Rain streak field anchored around camera
@@ -153,14 +153,14 @@ export function createFX(parent){
 
   function reset(){
     for(const p of puffs){p.life=0;p.mesh.visible=false;}
-    for(const m of skids)m.visible=false;
+    skids.count=0;skidCursor=0;tracking=false;
     for(const s of sparks)s.life=0;
-    for(const n of lineNodes)n.m.visible=false;
+    arrows.visible=false;lastGuide=null;
     sparkLines.visible=false;
     rainLines.visible=false;
   }
 
-  function update(dt,camera,carObj,{emitting,skidding,intensity,wet,raining,tunnelCover,speed,showLine,sNow,sampleFn,curvFn}){
+  function update(dt,camera,carObj,{emitting,skidding,intensity,wet,raining,tunnelCover,speed,guide}){
     if(emitting&&dt>0){
       emitAcc+=dt*(14+intensity*24);
       while(emitAcc>=1){
@@ -170,14 +170,8 @@ export function createFX(parent){
       }
     }else emitAcc=0;
 
-    if(skidding&&dt>0&&Math.abs(speed)>6){
-      skidAcc+=Math.abs(speed)*dt;
-      if(skidAcc>=1.1){
-        skidAcc=0;
-        stampSkid(carObj,-1);
-        stampSkid(carObj,1);
-      }
-    }
+    if(skidding&&dt>0&&Math.abs(speed)>6)stampSkids(carObj);
+    else tracking=false;
 
     for(const p of puffs){
       if(p.life<=0)continue;
@@ -209,7 +203,7 @@ export function createFX(parent){
     sparkLines.visible=anySpark;
     if(anySpark)sparkGeo.attributes.position.needsUpdate=true;
 
-    updateRacingLine(Boolean(showLine),sNow||0,Math.abs(speed||0),sampleFn,curvFn);
+    updateRacingLine(guide,speed);
 
     const showRain=Boolean(raining&&tunnelCover<.55);
     rainLines.visible=showRain;

@@ -34,7 +34,7 @@ export function stepDrift(state, car, input, grass, hit, dt) {
     state.chainTime = 2.8;
     state.activeTime += dt;
     state.mult = Math.min(5, state.mult + dt * .22);
-    const rate = speed * (angle * 9.5 + (handbrake ? .35 : 0)) * 3.8;
+    const rate = (input?.driftBonus ?? 1) * speed * (angle * 9.5 + (handbrake ? .35 : 0)) * 3.8;
     state.current += rate * dt;
   } else {
     state.active = false;

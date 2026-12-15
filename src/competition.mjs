@@ -99,3 +99,39 @@ export function competitionRecordGroup(eventType, difficulty) {
   }
   return ['race','elimination','pursuit','racingline','drift'].includes(eventType) ? difficulty : 'solo';
 }
+
+// Check the adjacent lane both now and at the expected merge time.
+export function planTraffic(car, field, lane, target, brake) {
+  let ahead, gap = Infinity;
+  for (const other of field) {
+    const dz = other.s - car.s;
+    if (dz <= 0 || dz >= gap || Math.abs(other.lane-car.lane) > 2.25) continue;
+    ahead = other;
+    gap = dz;
+  }
+  if (ahead && gap < 30 + Math.max(0, car.v-ahead.v)*.7) {
+    const closing = car.v-ahead.v;
+    const candidate = ahead.lane > 0 ? -2.8 : 2.8;
+    let clear = true;
+    for (const other of field) {
+      if (other === car || other === ahead) continue;
+      const dz = other.s-car.s;
+      const future = dz + (other.v-car.v)*.85;
+      if (Math.min(dz,future) > 8 || Math.max(dz,future) < -7) continue;
+      if (Math.abs(other.lane-candidate) < 2.4 ||
+          (other.lane-car.lane)*(other.lane-candidate) < 0) clear=false;
+    }
+    if (clear && (closing > .4 || target < car.v || gap < 11)) lane=candidate;
+    if (gap < 12 || closing > .4) {
+      const room = Math.max(0,gap - 5.9 - Math.max(0,closing)*.26);
+      target = Math.min(target, Math.sqrt(Math.max(0,ahead.v)**2+2*brake*room));
+    }
+  }
+  // Hold space for a side-by-side rival through the apex.
+  for (const other of field) {
+    if (other === car || Math.abs(other.s-car.s) > 6) continue;
+    if (other.lane < car.lane) lane=Math.max(lane,other.lane+2.32);
+    else lane=Math.min(lane,other.lane-2.32);
+  }
+  return {lane:Math.max(-4.15, Math.min(4.15,lane)),target};
+}

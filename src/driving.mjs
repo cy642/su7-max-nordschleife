@@ -9,6 +9,13 @@ function smoothstep(min, max, value) {
   return t * t * (3 - 2 * t);
 }
 
+// Fine adjustments near centre, increased response for sustained turns.
+export function analogSteer(raw, deadZone) {
+  const x = clamp((Math.abs(raw)-deadZone)/(1-deadZone), 0, 1);
+  const fine = .76*x + .24*x*x;
+  return x === 0 ? 0 : Math.sign(raw)*mix(fine, 1, smoothstep(.35, 1, x)*.36);
+}
+
 export const MAX_REVERSE_SPEED = 7;
 function updateSpeed(car, input, grade, shoulder, wing, vehicle, dt) {
   const brake = Number(input.brake);
@@ -42,7 +49,7 @@ function updateSpeed(car, input, grade, shoulder, wing, vehicle, dt) {
   const drag = (setup.drag * dragScale + wing * .000075) * oldSpeed ** 2 * (1 - .38 * draft) + .14 + grade * 9.81;
   const braking = Math.max(brake * mix(setup.brakes * brakeScale, 6.1 * brakeScale, shoulder), handbrake * mix(7.6 * brakeScale, 4.8 * brakeScale, shoulder));
   const acc = drive * throttle * (1 - shoulder * .33) - braking - regen - drag
-    - shoulder * (1.6 + .0028 * oldSpeed ** 2);
+    - shoulder * (1.6 + .0042 * oldSpeed ** 2);
   return clamp(oldSpeed + dt * acc, 0, (vehicle.topSpeed * topScale - wing * 4) / 3.6);
 }
 
@@ -77,6 +84,10 @@ export function driveCar(car, input, grade, bend, wing, dt, pavedRunway=false) {
   const previousHeading = car.h;
   car.yawRate = damp(car.yawRate, car.steer * maxYaw * pivot, (axis === 0 ? 21 : 15) + 13 * roadResponse, dt);
   const excess = clamp((Math.abs(bend) * v * v - cornerGrip) / grip, 0, 3.2);
+  // Tyre scrub costs energy when sliding far beyond the available grip.
+  // This keeps a deliberate lift faster than riding the outside barrier.
+  const scrub = smoothstep(.5, 2.6, excess);
+  if (!pavedRunway && v > 0) car.v *= Math.exp(-dt * scrub * (.19 + .12 * shoulder));
   const follow = bend * v * (.49 + .25 * excess);
   // Releasing the control settles the car promptly after a tap. Holding a turn
   // leaves the driver enough steering authority to take a tighter line.

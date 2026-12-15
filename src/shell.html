@@ -136,19 +136,30 @@ header>*{pointer-events:auto}
 @media(max-width:1150px){.appName,.divider{display:none}}
 .racing .qualityControl,.racing #careerBtn,.racing #dailyBtn,.racing #driverPill,.racing .brandBox{display:none}
 
-/* Left Showroom Engineering Card */
+/* Full car stage, with the controls in a single fixed rail. */
+#app{
+ --edge:max(2.6vw,env(safe-area-inset-left),env(safe-area-inset-right));
+ --rail:clamp(350px,31vw,460px);
+ --head:max(72px,calc(env(safe-area-inset-top) + 54px));
+ --foot:max(68px,calc(env(safe-area-inset-bottom) + 50px));
+}
+header,.garageFoot{left:var(--edge);right:var(--edge)}
+.brandBox{border:0;box-shadow:none;background:none;backdrop-filter:none;padding-left:0}
+.verBadge{font-weight:500;letter-spacing:.12em;border:0;background:none;padding:0 3px}
 .garageInfo{
-  position:absolute;z-index:5;left:2.2%;top:64px;bottom:64px;width:min(346px,30vw);
-  display:flex;flex-direction:column;justify-content:center;pointer-events:none
+ position:absolute;left:var(--edge);right:calc(var(--edge) * 1.6 + var(--rail));top:var(--head);bottom:calc(var(--foot) + 46px);
+ display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;pointer-events:none
 }
-.showroomCard,.dockCard{
-  pointer-events:auto;background:var(--glass);backdrop-filter:blur(22px) saturate(160%);
-  border:1px solid var(--line);border-top:2px solid var(--accent);border-radius:16px;
-  padding:15px 17px;box-shadow:inset 0 1px 0 rgba(255,255,255,.15),0 24px 64px rgba(0,0,0,.5);
-  max-height:100%;overflow-y:auto;scrollbar-width:thin;animation:cardRise .38s var(--ease) both
-}
-.eyebrow{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--accent);font:700 10px/1.2 Consolas,monospace;letter-spacing:.16em}
-.eyebrow i{display:inline-block;width:18px;height:2px;background:var(--accent);vertical-align:middle;margin-right:6px}
+.heroHeading{margin:1.5% 0 0 1%;text-shadow:0 2px 18px #0009}
+.heroHeading .make{display:flex;align-items:center;gap:10px;color:#cee3e8;letter-spacing:.22em;font:600 12px Consolas,monospace}
+.make i{width:25px;height:1px;background:var(--accent)}
+.heroHeading .model{font:italic 900 clamp(44px,min(6.7vw,10vh),112px)/.98 Arial,sans-serif;letter-spacing:-.065em;margin:6px 0 10px}
+.heroHeading .model em{font:italic 400 .64em/1 Arial,sans-serif;letter-spacing:-.04em}
+.heroHeading .color{width:max-content;gap:10px;font-size:13px}
+.garageInfo .vehicleStrip{align-self:center;width:min(100%,620px);display:grid;grid-template-columns:repeat(5,1fr);gap:6px;pointer-events:auto;margin:0}
+.vehicleStrip .vChip{min-width:0;white-space:nowrap;font-size:clamp(12px,1vw,16px);height:clamp(36px,5.3vh,50px);font-style:italic;border-radius:5px;letter-spacing:.01em}
+.vehicleStrip .vChip.on{background:linear-gradient(0deg,#55ece327,transparent),#0c212dfa;box-shadow:inset 0 -2px var(--aqua)}
+.vehicleStrip .vChip:not(.on):hover{background:#203c4c}
 .vehicleStrip{display:flex;gap:4px;margin:9px 0 10px;flex-wrap:wrap}
 .vChip{
   flex:1 1 auto;min-width:52px;padding:5px 7px;border-radius:7px;font-size:11px;font-weight:650;
@@ -200,8 +211,9 @@ header>*{pointer-events:auto}
 
 /* Center-Bottom Showroom Camera & Studio Bar */
 .camDock{
-  position:absolute;z-index:5;left:50%;bottom:max(60px,calc(env(safe-area-inset-bottom) + 52px));
-  transform:translateX(-50%);display:flex;align-items:center;gap:4px;padding:4px 6px;
+  position:absolute;left:var(--edge);right:calc(var(--edge) * 1.6 + var(--rail));bottom:var(--foot);
+  margin:auto;width:max-content;max-width:calc(100vw - var(--edge) * 2.6 - var(--rail));overflow-x:auto;
+  display:flex;align-items:center;gap:4px;padding:4px 6px;white-space:nowrap;scrollbar-width:none;
   border-radius:999px;background:rgba(8,19,28,.72);backdrop-filter:blur(18px);
   border:1px solid var(--line);box-shadow:0 12px 32px rgba(0,0,0,.42)
 }
@@ -212,31 +224,49 @@ header>*{pointer-events:auto}
 .camBtn.on{background:rgba(107,232,231,.2);color:var(--aqua);box-shadow:inset 0 0 0 1px rgba(107,232,231,.45)}
 .camSep{width:1px;height:14px;background:var(--line);margin:0 2px}
 
-/* Right Showroom Race Setup Dock */
+/* Fixed launch row and independently scrolling setup pages */
 .raceDock{
-  position:absolute;z-index:5;right:2.2%;top:64px;bottom:64px;width:min(392px,35vw);
-  display:flex;flex-direction:column;justify-content:center;pointer-events:none
+ position:absolute;right:var(--edge);top:var(--head);bottom:var(--foot);width:var(--rail);
+ display:flex;flex-direction:column;justify-content:center;pointer-events:none
 }
-.dockCard{animation-delay:.05s}
-.routeHead{display:flex;align-items:center;gap:10px;margin-bottom:8px}
+.dockCard{
+ height:min(565px,100%);pointer-events:auto;display:flex;flex-direction:column;max-height:100%;min-height:0;
+ background:linear-gradient(145deg,#152937f5,#07141ef5 75%);border:1px solid #b3dbe333;
+ border-radius:16px;padding:0 clamp(14px,1.35vw,22px);box-shadow:0 18px 64px #0005;
+}
+.dockTabs{display:grid;grid-template-columns:repeat(3,1fr);border-bottom:1px solid var(--line);flex:none}
+.dockTabs button{
+ padding:16px 0 14px;border-bottom:2px solid transparent;background:none;
+ font-size:15px;letter-spacing:.12em;font-weight:700;color:#91a9b5
+}
+.dockTabs button[aria-pressed=true]{border-color:var(--accent);color:#fff;background:linear-gradient(transparent,#9edce608)}
+.dockTabs button:hover{color:var(--aqua)}
+.dockPage{flex:1;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#5c7f8b transparent;padding:17px 2px 6px;touch-action:pan-y}
+.dockPage button:focus-visible{outline-offset:-2px}
+.routeHead{display:flex;width:100%;align-items:center;gap:6px;text-align:left;
+ padding:13px;margin:0 0 14px;border-radius:9px;background:linear-gradient(120deg,#1c3c4b,#0a1c28);
+ border:1px solid #9bcad238;border-left:3px solid var(--accent)}
+.routeHead:not(:disabled):hover{border-color:var(--accent)}
+.routeHead:disabled{opacity:1}
+.routeHead:disabled .nextRoute{visibility:hidden}
+.nextRoute{font:24px Arial;color:var(--accent)}
 .routeHead .rMeta{flex:1;min-width:0}
-.routeHead strong{display:flex;align-items:center;gap:6px;font-size:15.5px;letter-spacing:.02em}
+.routeHead strong{display:flex;align-items:center;gap:6px;font-size:clamp(17px,1.5vw,23px);letter-spacing:.02em}
+.routeHead small{display:block;font-size:11px;color:#a9c1cc;margin-top:5px}
 .conqueredBadge{font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(107,232,231,.16);border:1px solid rgba(107,232,231,.4);color:var(--aqua);font-weight:700}
 .routeHead small{display:block;font-size:11px;color:var(--muted);margin-top:2px}
-#routeTrace{width:78px;height:38px;border-radius:7px;background:rgba(6,16,24,.78);border:1px solid var(--line);padding:3px}
-
-.trackGrid{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-bottom:9px}
+#routeTrace{width:28%;height:auto}
+.trackGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-bottom:6px}
 .tCard{
-  text-align:left;padding:5px 7px;border-radius:9px;background:rgba(12,27,36,.78);
-  border:1px solid rgba(160,206,216,.15);border-left:3px solid var(--c,var(--aqua));
-  display:grid;grid-template-columns:1fr 26px;align-items:center;gap:4px
+ position:relative;text-align:left;padding:10px 7px;border-radius:8px;background:#142634;
+ border:1px solid var(--line);display:flex;flex-direction:column-reverse;align-items:center;gap:5px;
+ color:var(--c);text-align:center
 }
-.tCard:hover{background:rgba(26,52,66,.9);border-color:rgba(170,225,235,.36)}
-.tCard.on{background:linear-gradient(135deg,rgba(26,66,82,.96),rgba(16,40,52,.95));border-color:var(--c,var(--aqua));box-shadow:0 0 16px rgba(107,232,231,.2)}
-.tCard b{display:block;font-size:11.5px;color:#eff7f8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tCard small{display:block;font-size:9.5px;color:#93aeb7;margin-top:1px;white-space:nowrap}
-.tCard svg{width:26px;height:22px;opacity:.88}
-.tCard.disabled{opacity:.38;pointer-events:none}
+.tCard:hover,.tCard.on{background:#1f3a48;border-color:var(--c)}
+.tCard.on:after{position:absolute;right:6px;top:5px;content:"✓";font-weight:bold}
+.tCard b{display:block;font-size:12px;color:#eff7f8;white-space:nowrap}
+.tCard small{display:block;font-size:10px;color:#a3bbc2;margin-top:2px}
+.tCard svg{width:58px;height:46px}
 #route,#event,#difficulty{display:none}
 
 /* Tactile Event Category Tabs + Chips */
@@ -272,7 +302,25 @@ header>*{pointer-events:auto}
   margin:0 0 8px;padding:7px 10px;border-radius:8px;background:rgba(11,30,40,.78);
   border-left:2.5px solid var(--accent);color:#d7ebee;font-size:11.5px;line-height:1.45
 }
-.launchActions{display:flex;gap:7px}
+.launchActions{display:flex;gap:8px;flex:none;padding:14px 0 18px;border-top:1px solid var(--line)}
+.dockCard .go{min-height:46px;border-radius:7px;box-shadow:0 6px 22px #1affec21}
+.dockCard .go b{font-size:15px;letter-spacing:-.24em}
+#quickAirfield{padding-inline:20px;font-weight:650}
+.dockCard .catTabs{gap:0;margin-bottom:8px}
+.dockCard .catTab{padding:7px 0;font-size:12px}
+.dockCard .eventChips{display:grid;grid-template-columns:repeat(6,1fr);gap:5px;margin-bottom:16px}
+.dockCard .eChip{grid-column:span 2;font-size:13px;padding:9px 2px}
+.eventChips .eChip:nth-last-child(2):nth-child(4),.eventChips .eChip:nth-child(5){grid-column:span 3}
+.dockCard .pillRow{margin-bottom:10px}
+.dockCard :is(.wChip,.dChip,.seg,.tChip){padding:8px 2px;font-size:12px}
+.dockCard .segments{margin:12px 0 9px}
+.dockCard .specGrid{border:0;padding-top:0}
+.dockCard .customBlock{margin-top:16px;padding-top:14px}
+.dockCard .subLabel{font-size:13px;margin-bottom:11px}
+#paintSwatches{justify-content:space-around;gap:5px;padding:4px}
+#paintSwatches button{width:clamp(22px,2vw,32px);height:auto;aspect-ratio:1}
+.dockCard .shopEntry{padding:12px;margin:18px 0 8px}
+.cabinPreview #camDock{display:none}
 .go{
   position:relative;overflow:hidden;flex:1;display:flex;align-items:center;justify-content:space-between;
   background:linear-gradient(135deg,#76f2ef,#2ec7c4);color:#031e24;
@@ -454,15 +502,9 @@ header>*{pointer-events:auto}
   padding:7px 16px;border-radius:9px;font-size:13px;font-weight:650;white-space:nowrap;
   box-shadow:0 10px 28px rgba(0,0,0,.42)
 }
-.toast{
-  position:absolute;z-index:22;left:50%;top:max(64px,env(safe-area-inset-top));transform:translateX(-50%);
-  display:flex;align-items:center;gap:10px;padding:10px 18px;border-radius:12px;
-  background:linear-gradient(135deg,rgba(24,52,66,.96),rgba(14,30,42,.97));
-  border:1px solid rgba(255,214,112,.7);box-shadow:0 14px 40px rgba(0,0,0,.55);pointer-events:none
-}
-.toast .tIcon{font-size:22px}
-.toast b{display:block;font-size:13px;color:#ffe299}
-.toast span{display:block;font-size:11px;color:#d0e4e8}
+.unlocked{margin:8px 0;color:#ffe299;line-height:1.6;font-size:12px;font-weight:650}
+.rewardHead{flex-wrap:wrap;gap:3px}
+.rewardHead b{white-space:nowrap}
 
 /* Interactive 3D Photo Mode Studio */
 .photoMode header,.photoMode #garageInfo,.photoMode #raceDock,.photoMode #garageFoot,.photoMode #camDock,.photoMode #shade,.photoMode #hud{display:none!important}
@@ -523,10 +565,18 @@ header>*{pointer-events:auto}
 /* Dialog / Modal */
 .veil{position:absolute;z-index:20;inset:0;display:grid;place-items:center;background:rgba(4,11,18,.78);backdrop-filter:blur(10px);padding:14px}
 .dialog{
-  width:min(470px,96vw);max-height:92dvh;overflow:auto;background:linear-gradient(180deg,#142834,#0d1d27);
+  display:flex;flex-direction:column;min-height:0;width:min(470px,96vw);max-height:92dvh;overflow:hidden;background:linear-gradient(180deg,#142834,#0d1d27);
   border:1px solid rgba(130,185,198,.38);border-top:2px solid var(--aqua);border-radius:16px;
   padding:22px;box-shadow:0 24px 90px rgba(0,0,0,.68);animation:cardRise .24s var(--ease) both
 }
+#personalMark{font-size:12px;color:#a7c4ce;line-height:2.3;letter-spacing:.03em}
+#personalMark:before{content:"";display:inline-block;width:13px;height:2px;background:var(--accent);vertical-align:middle;margin-right:7px}
+#dialogBody{min-height:0;padding:0 5px 4px 0;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain;touch-action:pan-y}
+.dialogActions{display:flex;gap:6px;padding-top:13px;flex-wrap:wrap}
+.dialogActions .go{min-width:100%;justify-content:center}
+.dialog .dialogActions .small{margin:0;flex:1}
+.rows em{display:inline-block;width:78px;font-style:normal;text-align:right}
+.rows .lost{color:#ffb09b}.rows .gained{color:#71efbf}
 .dialog h2{font-size:22px;margin:0 0 12px;letter-spacing:.02em}
 .dialog p,.dialog li{font-size:13px;line-height:1.66;color:#c7d9dc}
 .dialog .small{width:100%;margin-top:8px}
@@ -546,8 +596,7 @@ header>*{pointer-events:auto}
 /* Responsive: Compact Landscape Desktop */
 @media(max-height:690px) and (min-aspect-ratio:1/1){
   header{top:9px;min-height:34px}
-  .garageInfo,.raceDock{top:50px;bottom:52px}
-  .showroomCard,.dockCard{padding:11px 13px}
+  #app{--head:54px;--foot:55px}
   .model{font-size:32px}
   .camDock{bottom:50px;padding:3px 5px}.camBtn{padding:4px 8px;font-size:10.5px}
   .garageFoot{bottom:10px}
@@ -555,21 +604,85 @@ header>*{pointer-events:auto}
   .panel{padding:5px 10px;min-width:78px}.panel b{font-size:18px}
   .raceTower{top:58px;width:148px}
 }
-@media(max-width:1280px){.camDock .moodBtn,.camDock .camSep{display:none}}
-@media(max-width:960px){.camDock{display:none}}
-
-/* Portrait Mobile */
-@media(max-aspect-ratio:1/1){
-  header{left:3%;right:3%;top:max(10px,env(safe-area-inset-top));flex-wrap:wrap;gap:5px}
-  .brandBox{padding:5px 9px}.appName,.divider,.camDock,.raceTower{display:none}
-  .shade{background:linear-gradient(0deg,#08151e 6%,#08151ee8 44%,transparent 70%),linear-gradient(180deg,#0a1922aa,transparent 22%)}
-  .garageInfo{top:auto;bottom:300px;left:3%;right:3%;width:auto;height:auto}
-  .raceDock{top:auto;bottom:52px;left:3%;right:3%;width:auto;height:auto}
-  .showroomCard{padding:10px 12px}.radarBox,.customBlock{display:none}.specGrid{grid-template-columns:1fr}
-  .vehicleStrip{margin:6px 0}.model{font-size:30px;margin:2px 0}
-  .dockCard{padding:10px 12px;max-height:242px}
-  .garageFoot{bottom:max(10px,env(safe-area-inset-bottom));left:3%;right:3%}
-  .trackTag,.dragHint{display:none}
+@media(orientation:landscape) and (max-width:1090px){
+ #app{--rail:clamp(296px,37vw,390px);--edge:max(14px,env(safe-area-inset-left),env(safe-area-inset-right))}
+ .garageInfo .vehicleStrip{gap:3px}
+ .vehicleStrip .vChip{padding-inline:2px;font-size:11px;gap:3px}
+ .tCard small{font-size:9px}
+ .heroHeading .model{font-size:min(6vw,9vh)}
+}
+@media(orientation:landscape) and (max-height:610px){
+ #app{--head:max(48px,calc(env(safe-area-inset-top) + 38px));--foot:max(48px,calc(env(safe-area-inset-bottom) + 40px))}
+ .camDock{display:none}
+ .garageInfo{bottom:var(--foot)}
+ .heroHeading .color,.heroHeading .make{display:none}
+ .heroHeading .model{margin:0;font-size:clamp(26px,8.5vh,46px)}
+ .vehicleStrip .vChip{height:31px;font-size:10px;padding:0;gap:3px}
+ .vehicleStrip .vChip i{width:5px;height:5px}
+ .trackTag{padding-block:1px}.trackTag strong{font-size:12px}.trackTag .micro{font-size:9px}
+ .dockCard{padding-inline:9px;border-radius:10px}
+ .dockTabs button{font-size:12px;padding:7px 0}
+ .dockPage{padding:6px 2px 2px}
+ .dockCard .routeHead{padding:5px 8px;margin-bottom:5px}
+ .routeHead strong{font-size:14px}.routeHead small{font-size:10px;margin-top:0}
+ #routeTrace{height:30px;width:66px}
+ .dockCard .catTabs,.dockCard .eventChips,.dockCard .pillRow,.dockCard .segments{margin:0 0 5px}
+ .dockCard .eventChips{display:flex;gap:3px}
+ .dockCard :is(.catTab,.dChip,.wChip,.seg,.eChip){padding:5px 1px;font-size:10.5px}
+ .dockCard .eChip{padding-block:6px}
+ .dockCard .segments{padding:2px}
+ .launchActions{padding:5px 0 7px}
+ .dockCard .go{padding:6px 12px;min-height:35px;font-size:13px}
+ #challengeBrief{padding:4px 7px;font-size:11px}
+ .tCard{padding:6px 2px;gap:2px}.tCard svg{width:38px;height:26px}.tCard small{display:none}
+ .trackGrid{gap:4px}
+}
+@media(max-width:800px){
+ .brandBox .verBadge{display:none}
+ .tools,.actions{gap:4px}
+ .tools .small,.actions .small{padding:6px;font-size:11px}
+ .qualityControl{padding:0 4px;font-size:0}
+ .qualityControl .quality{font-size:11px;padding:4px 0}
+ .trackTag{display:none}
+ .garageFoot{justify-content:flex-end}
+}
+@media(orientation:landscape) and (max-width:700px){
+ .brandBox{display:none}
+ .garageInfo .vehicleStrip{grid-template-columns:repeat(5,auto)}
+ .vChip i{display:none}
+ #app{--rail:48vw;--edge:max(8px,env(safe-area-inset-left),env(safe-area-inset-right))}
+ .garageInfo .vChip{font-size:9px}
+ .dockCard .eChip{font-size:10px}
+}
+@media(orientation:portrait){
+  #app{--edge:max(12px,env(safe-area-inset-left));--head:max(58px,calc(env(safe-area-inset-top) + 44px));--foot:max(52px,calc(env(safe-area-inset-bottom) + 42px));--stack:clamp(235px,42vh,500px)}
+  header{top:max(9px,env(safe-area-inset-top));gap:4px}
+  .brandBox,.camDock,.raceTower,.trackTag{display:none}
+  .tools,.actions{max-width:100%;overflow-x:auto;scrollbar-width:none;justify-content:flex-start;flex-wrap:nowrap;padding:3px 0}
+  .tools{margin:0 auto}
+  .garageInfo{top:var(--head);bottom:calc(var(--foot) + var(--stack) + 8px);right:var(--edge)}
+  .heroHeading{margin:0}
+  .heroHeading .model{font-size:clamp(28px,5vh,55px);margin:0 0 6px}
+  .heroHeading .make{display:none}
+  .garageInfo .vehicleStrip{gap:3px}
+  .vehicleStrip .vChip{font-size:10.5px;gap:3px;padding:0;height:33px}
+  .vChip i{width:5px;height:5px}
+  .raceDock{left:var(--edge);right:var(--edge);width:auto;top:auto;height:var(--stack);justify-content:flex-end}
+  .dockCard{padding:0 10px;height:100%}
+  .dockTabs button{padding:8px 0;font-size:13px}
+  .dockPage{padding-top:8px}
+  .dockCard .routeHead{padding:6px 10px;margin:0 0 6px}
+  #routeTrace{height:35px;width:74px}
+  .routeHead small{margin-top:2px}
+  .dockCard .catTabs,.dockCard .eventChips,.dockCard .pillRow,.dockCard .segments{margin:0 0 6px}
+  .dockCard .eventChips{display:flex;gap:3px}
+  .dockCard :is(.catTab,.dChip,.wChip,.seg,.eChip){padding:7px 2px;font-size:11px}
+  .launchActions{padding:6px 0 8px}
+  .dockCard .go{min-height:40px;padding:8px 12px}
+  .tCard svg{width:36px;height:28px}.tCard{padding:5px 1px}.tCard small{display:none}
+  .garageFoot{bottom:max(6px,env(safe-area-inset-bottom))}
+  .actions{margin:auto}
+  .shade{background:linear-gradient(#03121caa,transparent 34%,#06121d 68%)}
   .hudTop{left:3%;top:max(54px,env(safe-area-inset-top))}.panel{padding:5px 9px;min-width:70px}.panel b{font-size:17px}
   .cornerHint{top:106px;font-size:12px}.driftHud{top:144px}
   .mapbox{width:132px;bottom:92px;padding:6px 8px}#mini{height:58px}
@@ -580,20 +693,9 @@ header>*{pointer-events:auto}
 
 /* Android / Mobile Landscape Touch Devices */
 @media(orientation:landscape){
-  .touch-device #app{--left:max(14px,env(safe-area-inset-left));--right:max(14px,env(safe-area-inset-right));--top:max(6px,env(safe-area-inset-top));--bottom:max(10px,env(safe-area-inset-bottom));touch-action:none;user-select:none;-webkit-user-select:none}
+  .touch-device #app{--left:max(14px,env(safe-area-inset-left));--right:max(14px,env(safe-area-inset-right));--top:max(6px,env(safe-area-inset-top));--bottom:max(10px,env(safe-area-inset-bottom));touch-action:manipulation;user-select:none;-webkit-user-select:none}
   .touch-device header{left:var(--left);right:var(--right);top:var(--top);min-height:36px}
   .touch-device .small,.touch-device .seg,.touch-device .go{min-height:34px}
-  .touch-device .garageInfo{left:var(--left);top:46px;bottom:46px;width:min(290px,33vw)}
-  .touch-device .raceDock{right:var(--right);top:46px;bottom:46px;width:min(330px,39vw)}
-  .touch-device .showroomCard,.touch-device .dockCard{padding:9px 11px}
-  .touch-device .garageInfo .eyebrow,.touch-device .garageInfo .make,.touch-device .dragHint,.touch-device .camDock{display:none}
-  .touch-device .model{font-size:26px;margin:2px 0 4px}
-  .touch-device .radarBox{width:84px;height:80px}.touch-device .radarSvg{width:84px;height:80px}
-  .touch-device .specGrid{grid-template-columns:84px 1fr;gap:7px;padding-top:6px}
-  .touch-device .customBlock{margin-top:6px;padding-top:6px}
-  .touch-device .pDot{width:18px;height:18px}.touch-device .tChip{padding:4px 2px;font-size:10px}
-  .touch-device .trackGrid{grid-template-columns:repeat(3,1fr);gap:4px;margin-bottom:6px}
-  .touch-device .tCard{padding:4px 5px;grid-template-columns:1fr}.touch-device .tCard svg{display:none}.touch-device .tCard b{font-size:10.5px}
   .touch-device .garageFoot{left:var(--left);right:var(--right);bottom:var(--bottom)}
   .touch-device .racing #help,.touch-device .raceTower{display:none}
   .touch-device .hudTop{left:var(--left);top:var(--top)}
@@ -625,18 +727,130 @@ header>*{pointer-events:auto}
   .touch-device .racing .mapbox{top:calc(var(--top) + 52px);width:98px;padding:3px 6px}
   .touch-device #mini{height:38px}
 }
-@media(orientation:landscape) and (max-height:390px){
-  .touch-device .garageInfo .specGrid,.touch-device .garageInfo .color{display:none}
-  .touch-device .raceDock .routeHead{display:none}
-  .touch-device #challengeBrief{font-size:10px;padding:4px 7px;margin-bottom:5px}
-  .touch-device .go{padding:7px 12px;font-size:13px}
+/* Keep frequently used race controls under the fingers, clear of the car. */
+#secondaryTools{display:contents}
+#moreTools{display:none}
+#rearView{touch-action:none;user-select:none;-webkit-user-select:none}
+#boostControl{bottom:calc(max(18px,env(safe-area-inset-bottom)) + 248px)}
+.sideWarning{position:absolute;top:62%;color:#ffd585;font:bold 30px Arial;text-shadow:0 1px 6px #311909,0 0 15px #f60}
+.sideWarning.close{color:#ff784f}
+#leftWarning{right:calc(50% + min(23vh,21vw))}
+#rightWarning{left:calc(50% + min(23vh,21vw))}
+.cornerHint.brake{color:white;background:#a93220ed;border-color:#ffb286}
+.cornerHint.clear{color:#b6fff8;border-color:#58e6d1}
+@media(orientation:landscape) and (max-height:610px){
+ .garageFoot .trackTag{display:none}
+ .garageFoot{justify-content:end}
+ .touch-device .dockCard .seg{min-height:26px}
+ .touch-device .dockCard .go{min-height:33px}
+ .dockCard .eventChips{flex-wrap:nowrap}
+ .dockCard .eChip{white-space:normal}
+ .heroHeading{margin-top:0}
+ .startGantry{top:13%;gap:4px}
+ .lightPods{padding:6px 12px;gap:7px}.lightPods i{width:14px;height:14px}
+ .count{font-size:32px}.launchGauge{padding:5px 8px}
+ .skillFeed{font-size:11px;top:31%}
+}
+@media(max-width:1060px),(pointer:coarse){
+ #moreTools{display:block}
+ #secondaryTools{display:none}
+ .hudActions #secondaryTools.expanded{
+   position:absolute;bottom:calc(100% + 5px);right:0;display:flex;gap:5px;
+   padding:5px;background:#0b1924eb;border:1px solid var(--line);border-radius:11px;z-index:3;
+   flex-wrap:wrap;justify-content:end;width:max-content;max-width:min(86vw,400px)
+ }
+ .hudActions{position:relative}
+}
+@media(orientation:landscape){
+ .touch-device .hudActions #secondaryTools.expanded{top:calc(100% + 4px);bottom:auto}
+ .touch-device .hudActions{flex-wrap:nowrap}
+ .touch-device .simStrip{position:absolute;left:var(--left);bottom:calc(var(--bottom) + clamp(50px,15vh,82px) + 7px)}
+ .touch-device .draftBadge{position:absolute;right:calc(var(--right) + clamp(58px,9vw,92px) + 7px);bottom:calc(var(--bottom) + clamp(60px,18vh,92px) + 8px)}
+ .touch-device .alert{top:auto;bottom:var(--bottom);left:calc(var(--left) + 24vw);transform:none;max-width:19vw;white-space:normal;font-size:10px;padding:3px 5px}
+ .touch-device .cornerHint{max-width:42vw}
+ .touch-device .speed{text-shadow:0 1px 6px #001624}
+ .touch-device .hudTop .panel{padding:4px 6px}
+}
+@media(orientation:landscape) and (max-width:760px){
+ .touch-device .cornerHint{top:52px}
+ .touch-device .driftHud{top:85px}
+ .touch-device .hudActions .small{padding:3px 5px;font-size:10px}
+ .touch-device .hudActions{top:var(--top);right:calc(var(--right) + 58px)}
+ .touch-device .racing #audio{display:none}
+ .touch-device .racing .hudTop{gap:2px}
+ .touch-device .hudTop .panel{min-width:52px}
+}
+@media(orientation:portrait){
+ .touch-device .racing .telemetry{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 69px);right:var(--edge);left:var(--edge)}
+ .touch-device .simStrip{position:absolute;right:92px;bottom:54px}
+ .touch-device .clusterCard{margin-bottom:46px;padding:3px 6px}
+ .touch-device .dialWrap,.touch-device .dialSvg{width:86px;height:74px}
+ .touch-device .speed{font-size:26px}
+ .touch-device .hudActions{position:absolute;right:0;left:0;bottom:0;gap:3px;flex-wrap:nowrap;justify-content:center}
+ .touch-device .hudActions .small{font-size:10.5px;padding:8px 5px}
+ .touch-device .hudActions #secondaryTools.expanded{right:0}
+ .touch-device .racing .mapbox{left:var(--edge);bottom:133px}
+ .touch-device .draftBadge{position:absolute;right:92px;bottom:92px}
+ .touch-device .racing .alert{bottom:31%;font-size:11px}
+ .touch-device .skillFeed{top:202px}
+ .startGantry{top:24%}
+ .heroHeading .color{display:none}
+}
+@media(max-width:370px) and (orientation:portrait){
+ .tools .small{padding:6px 4px;font-size:10px}
+ .touch-device .touch button{min-width:44px;font-size:12px}
+ .touch-device .hudActions .small{font-size:10px;padding-inline:3px}
+ .vehicleStrip .vChip{font-size:9px}
+}
+@media(orientation:landscape) and (max-height:560px){
+ .dialog{width:min(620px,96vw);display:grid;grid-template-columns:minmax(0,1fr) minmax(130px,24%);grid-template-rows:auto minmax(0,1fr);gap:5px 14px;padding:14px 15px}
+ .dialog h2{grid-column:1/-1;font-size:19px;margin-bottom:5px}
+ .dialogActions{flex-direction:column;justify-content:center;padding:0;flex-wrap:nowrap}
+ .dialogActions .go,.dialogActions .small{flex:none!important;padding:8px 4px;font-size:12px;white-space:normal}
+ .dialog p{margin:5px 0}
+}
+@media(orientation:landscape) and (max-height:385px){
+ .dockCard .routeHead{padding-block:3px;margin-bottom:3px}
+ .dockCard :is(.dChip,.wChip,.eChip,.catTab){padding-block:4px}
+ .dockCard .pillRow,.dockCard .catTabs,.dockCard .eventChips{margin-bottom:3px}
+ .dockCard .seg{padding:4px 1px}
+ .dockCard #routeTrace{height:25px}
+}
+@media(orientation:landscape) and (max-width:860px){
+ .touch-device .draftBadge{right:calc(var(--right) + 100px)}
+}
+@media(orientation:portrait){
+ .touch-device #steerPad{height:56px}
+ .touch-device .racing #boostControl{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 68px + 130px);height:38px}
+ .tools{scrollbar-width:none}
+ .tools .small{font-size:10px;padding:6px 4px}
+ .tools .qualityControl{padding:0}
+ .tools .quality{padding:3px 2px;font-size:10px}
+ .tools #help{font-size:0}
+ .tools #help:after{content:"帮助";font-size:11px}
+ #leftWarning{right:82%}#rightWarning{left:82%}
+ .touch-device .hudActions .small{padding-inline:8px}
+}
+@media(orientation:portrait) and (max-width:370px){
+ .touch-device .hudActions .small{padding-inline:4px}
+ .touch-device .simStrip{right:0;bottom:170px}
+}
+@media(orientation:landscape) and (max-height:710px){
+ .raceTower{top:70px}
+}
+@media(orientation:landscape) and (min-height:611px) and (max-height:700px){
+ .heroHeading .model{font-size:54px}
+ .garageInfo{bottom:calc(var(--foot) + 40px)}
+}
+@media(prefers-reduced-motion:reduce){
+ *,*:before,*:after{animation:none!important;transition:none!important}
 }
 </style></head><body><main id="app">
 <canvas id="view" aria-label="三维赛车画面"></canvas>
 <div class="shade" id="shade"></div>
 
 <header>
-  <div class="brandBox"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><span class="brand">北环竞速</span><span class="verBadge">HYPER 3.0</span><span class="divider"></span><span class="micro appName">XIAOMI PERFORMANCE STUDIO</span></div>
+  <div class="brandBox"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><span class="brand">北环竞速</span><span class="verBadge">HYPER 3.1</span><span class="divider"></span><span class="micro appName">NORDRUN  /  TRACK CLUB</span></div>
   <div class="tools">
     <button id="driverPill" class="small driverPill" title="打开性能改装工坊与悬赏合约">🌱 Lv.1 <b>800 CR</b></button>
     <button id="careerBtn" class="small" title="查看车手档案与成就徽章">🏆 成就 0/12</button>
@@ -649,15 +863,36 @@ header>*{pointer-events:auto}
 </header>
 
 <section id="garageInfo" class="garageInfo">
-  <div class="showroomCard">
-    <div class="eyebrow"><span><i></i>VEHICLE ENGINEERING</span><span id="driveBadge">AWD</span></div>
-    <div class="vehicleStrip" id="vehicleStrip" role="group" aria-label="快速切换车型"></div>
-    <div class="make">XIAOMI EV · 小米汽车</div>
+  <div class="heroHeading">
+    <div class="make">XIAOMI EV <i></i> <span id="driveBadge"></span></div>
     <div class="vehiclePicker">
       <h1 class="model"><span id="modelName">SU7</span><em id="modelTrim">Max</em></h1>
-      <select id="vehicle" aria-label="选择车型"><option value="max" selected>SU7 Max</option><option value="su7">SU7 标准版</option><option value="yu7gt">YU7 GT</option><option value="ultra">SU7 Ultra</option><option value="visiongt">Vision GT</option></select>
+      <select id="vehicle" tabindex="-1" aria-label="选择车型"><option value="max" selected>SU7 Max</option><option value="su7">SU7 标准版</option><option value="yu7gt">YU7 GT</option><option value="ultra">SU7 Ultra</option><option value="visiongt">Vision GT</option></select>
     </div>
     <div class="color"><i class="swatch" id="paintSwatch"></i><span id="paintName">海湾蓝</span><span id="paintEnglish">2024 款</span></div>
+  </div>
+    <div class="vehicleStrip" id="vehicleStrip" role="group" aria-label="快速切换车型"></div>
+</section>
+
+<div id="camDock" class="camDock" role="toolbar" aria-label="展厅机位与灯光">
+  <button class="camBtn on" data-cam="iso">全景 45°</button>
+  <button class="camBtn" data-cam="front">低趴前脸</button>
+  <button class="camBtn" data-cam="rear">贯穿尾翼</button>
+  <button class="camBtn" data-cam="side">修长侧颜</button>
+  <span class="camSep"></span>
+  <button class="camBtn moodBtn on" data-mood="night">🌙 极夜</button>
+  <button class="camBtn moodBtn" data-mood="studio">❄ 冰川</button>
+  <button class="camBtn moodBtn" data-mood="sunset">🌅 暖金</button>
+</div>
+
+<section id="raceDock" class="raceDock">
+  <div class="dockCard">
+    <nav class="dockTabs" aria-label="赛前设置">
+      <button data-panel="raceSetup" aria-pressed="true">赛事</button>
+      <button data-panel="circuits" aria-pressed="false">赛道</button>
+      <button data-panel="engineering" aria-pressed="false">调校</button>
+    </nav>
+    <div id="engineering" class="dockPage" hidden>
     <div class="specGrid">
       <div class="radarBox">
         <svg class="radarSvg" viewBox="0 0 112 104" aria-label="五维性能雷达图">
@@ -690,32 +925,21 @@ header>*{pointer-events:auto}
       <div class="tuneBar" id="tuneStrip" role="group" aria-label="选择调校风格"></div>
       <button id="openShopBtn" class="shopEntry" type="button">🔧 性能改装与悬赏 <span id="shopBadge">Lv.0/12 · 800 CR</span></button>
     </div>
-  </div>
-</section>
-
-<div id="camDock" class="camDock" role="toolbar" aria-label="展厅机位与灯光">
-  <button class="camBtn on" data-cam="iso">全景 45°</button>
-  <button class="camBtn" data-cam="front">低趴前脸</button>
-  <button class="camBtn" data-cam="rear">贯穿尾翼</button>
-  <button class="camBtn" data-cam="side">修长侧颜</button>
-  <span class="camSep"></span>
-  <button class="camBtn moodBtn on" data-mood="night">🌙 极夜</button>
-  <button class="camBtn moodBtn" data-mood="studio">❄ 冰川</button>
-  <button class="camBtn moodBtn" data-mood="sunset">🌅 暖金</button>
-</div>
-
-<section id="raceDock" class="raceDock">
-  <div class="dockCard">
-    <div id="routeField">
-      <div class="routeHead">
-        <div class="rMeta"><strong id="routeTitle"><span>纽博格林北环</span><em id="routeBadge" class="conqueredBadge" hidden>已征服</em></strong><small id="routeMeta">德国 · 莱茵兰 · 20.83 km · ★★★★★</small></div>
-        <canvas id="routeTrace" width="156" height="76" aria-label="赛道平面图，橙色表示隧道"></canvas>
-      </div>
+    </div>
+    <div id="circuits" class="dockPage" hidden>
+      <div class="subLabel" id="routeTip">选择赛道</div>
       <div class="trackGrid" id="trackGrid" role="group" aria-label="选择赛道"></div>
       <select id="route" aria-label="选择赛道场景"></select>
     </div>
-
-    <div class="catTabs" id="eventTabs" role="tablist" aria-label="玩法分类">
+    <div id="raceSetup" class="dockPage">
+    <div id="routeField">
+      <button class="routeHead" id="changeTrack" title="更换赛道">
+        <span class="rMeta"><strong id="routeTitle"><span>纽博格林北环</span><em id="routeBadge" class="conqueredBadge" hidden>已征服</em></strong><small id="routeMeta">德国 · 莱茵兰 · 20.83 km · ★★★★★</small></span>
+        <canvas id="routeTrace" width="250" height="138" aria-label="赛道平面图，橙色表示隧道"></canvas>
+        <span class="nextRoute" aria-hidden="true">›</span>
+      </button>
+    </div>
+    <div class="catTabs" id="eventTabs" role="group" aria-label="玩法分类">
       <button class="catTab on" data-cat="versus">同场对抗</button>
       <button class="catTab" data-cat="skill">技巧挑战</button>
       <button class="catTab" data-cat="drive">练习与试驾</button>
@@ -748,14 +972,15 @@ header>*{pointer-events:auto}
     <div class="segments" id="testVenue" aria-label="试驾场地" hidden><button class="seg" data-test-venue="airfield">机场性能测试</button><button class="seg" data-test-venue="freedrive">公路自由试驾</button></div>
     <label id="sectorField" hidden>练习路段<select id="sector"><option value="carousel">卡鲁塞尔 · 1.25 km</option><option value="garden">植物园 · 1.70 km</option><option value="finale">长直道至终点 · 2.13 km</option></select></label>
     <p id="challengeBrief" hidden></p>
-    <div class="launchActions"><button class="go" id="startBtn" disabled><span id="startLabel">载入车模…</span><b>↗</b></button><button id="quickAirfield" class="small">试驾</button></div>
+    <div id="personalMark" hidden></div>
+    </div>
+    <div class="launchActions"><button class="go" id="startBtn" disabled><span id="startLabel">载入车模…</span><b aria-hidden="true">❯❯</b></button><button id="quickAirfield" class="small">试驾</button></div>
   </div>
 </section>
 
 <div id="garageFoot" class="garageFoot">
   <div class="trackTag"><strong id="venueName">纽博格林北环</strong><span class="micro" id="eventNote">六车竞速 / 同级对抗</span></div>
   <div class="actions">
-    <span class="hint dragHint">拖拽环视 · 滚轮缩放</span>
     <a id="appUpdate" class="small" href="nordrun://update/check" hidden>检查更新</a>
     <button class="small" id="garagePhoto" title="打开 3D 光学摄影模式（F）">📷 摄影</button>
     <button class="small" id="orbitToggle" aria-pressed="true">自动展示 · 开</button>
@@ -765,6 +990,8 @@ header>*{pointer-events:auto}
 </div>
 
 <section class="hud" id="hud" hidden>
+  <div id="leftWarning" class="sideWarning" hidden>❮</div>
+  <div id="rightWarning" class="sideWarning" hidden>❯</div>
   <div class="speedWarp" id="speedWarp"></div>
   <div class="progress" id="progress"></div>
   <div class="hudTop">
@@ -784,7 +1011,7 @@ header>*{pointer-events:auto}
   <div class="startGantry" id="startGantry" hidden>
     <div class="lightPods" id="lightPods"><i></i><i></i><i></i><i></i><i></i></div>
     <div id="launchGauge" class="launchGauge" hidden>
-      <small>倒计时轻踩油门进入绿区 · 完美弹射</small>
+      <small id="launchTip">绿灯亮起时让指针落在绿区</small>
       <div class="launchTrack"><span class="launchSweet"></span><i id="launchNeedle"></i></div>
     </div>
     <div id="count" class="count"></div>
@@ -828,13 +1055,18 @@ header>*{pointer-events:auto}
       </div>
     </div>
     <div class="hudActions">
-      <div id="driveTools" hidden></div>
+
+      <button id="rearView" class="small" aria-pressed="false" title="按住向后看 (Q)">后视</button>
       <button id="rewindBtn" class="small" title="时空回溯 3 秒 (Backspace)">⏪ 回溯 3</button>
       <button id="lineBtn" class="small active" aria-pressed="true" title="动态刹车走线引导 (I)">I 走线 · 开</button>
+      <button class="small" id="moreTools" aria-expanded="false">更多</button>
+      <div id="secondaryTools">
+      <div id="driveTools" hidden></div>
       <button id="racePhoto" class="small" title="定格画面进入 3D 摄影模式（F）">📷 摄影</button>
       <button id="lampBtn" class="small" aria-pressed="false">L 车灯</button>
       <button id="raceWing" class="small">R 尾翼 · 收起</button>
       <button id="ghostToggle" class="small" hidden>G 幽灵 · 开</button>
+      </div>
       <button id="camera" class="small">C 视角</button>
     </div>
   </div>
@@ -865,7 +1097,6 @@ header>*{pointer-events:auto}
   </div>
 </section>
 
-<div id="toast" class="toast" hidden><span class="tIcon" id="toastIcon">🏆</span><div><b id="toastTitle">成就解锁</b><span id="toastDesc"></span></div></div>
-<div class="veil" id="modal" hidden><div class="dialog" role="dialog" aria-modal="true"><h2 id="dialogTitle"></h2><div id="dialogBody"></div><button class="go" id="primary"></button><button class="small" id="secondary" hidden></button><button class="small" id="tertiary" hidden></button></div></div>
+<div class="veil" id="modal" hidden><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialogTitle"><h2 id="dialogTitle"></h2><div id="dialogBody"></div><div class="dialogActions"><button class="go" id="primary"></button><button class="small" id="secondary" hidden></button><button class="small" id="tertiary" hidden></button></div></div></div>
 <div id="error" class="note" hidden></div>
 </main><script>__BUNDLE__</script></body></html>

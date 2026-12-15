@@ -40,6 +40,7 @@ export function createRouteWorlds(stage){
   });
   function applyNordWeather(weather){
     const w=stage.world;
+    w.userData.asphalt.roughness=weather==='rain'?.48:.88;
     if(weather==='sunset'){
       w.fog.color.setHex(0xd69f84);w.fog.density=.0019;w.backgroundIntensity=.74;w.environmentIntensity=.78;
       nordBase.lights.forEach(item=>{

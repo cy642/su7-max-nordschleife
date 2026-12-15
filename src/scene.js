@@ -187,6 +187,14 @@ export async function carModel(base64){
  function makeOpponent(tint){
    const clone=geometryGroup.clone(true),newPaint=paint.clone(),rivalTail=tail.clone();newPaint.color.setHex(tint);
    clone.traverse(o=>{if(o.isMesh&&o.material===paint)o.material=newPaint;else if(o.isMesh&&o.material===tail)o.material=rivalTail;else if(o.isMesh&&o.material===dashMat)o.material=rivalCluster;else if(o.isMesh&&windows.has(o.material))o.material=o.material.clone();});
+   const hubs=clone.children.filter(o=>o.userData.roadWheel);
+   clone.userData.updateMotion=(distance,angle,brake)=>{
+     rivalTail.emissiveIntensity=brake?2.9:.55;
+     for(const hub of hubs){
+       hub.children[0].rotation.x=distance/.351;
+       if(hub.userData.front)hub.rotation.y=-angle;
+     }
+   };
    clone.userData.setWing=animateSpoiler(clone.getObjectByName(spoiler.name));return clone;
  }
  // Keep the wing out of the static LOD body so it cannot appear twice.
@@ -195,6 +203,11 @@ export async function carModel(base64){
    const clone=lowDetail.clone(true),aero=spoiler.clone(true);
    const shell=clone.getObjectByName('paint');shell.material=shell.material.clone();shell.material.color.setHex(tint);
    aero.getObjectByName('Active rear spoiler').material=shell.material;
+   const rear=clone.getObjectByName('tail');
+   if(rear){
+     rear.material=rear.material.clone();
+     clone.userData.updateMotion=(_distance,_angle,brake)=>{rear.material.emissiveIntensity=brake?3.2:.65;};
+   }
    clone.add(aero);clone.userData.setWing=animateSpoiler(aero);return clone;
  }
  const root=new T.Group(),models=new Map();
@@ -335,6 +348,7 @@ function buildTrack(scene,asphalt,grassMap,treePhotos){
  mesh(coords,indices,new T.MeshLambertMaterial({vertexColors:true,map:grassMap}),col,landUV);
  asphalt.wrapS=asphalt.wrapT=T.RepeatWrapping;asphalt.anisotropy=4;
  const road=new T.MeshStandardMaterial({map:asphalt,color:new T.Color(1.85,1.93,2.04),roughness:.88,side:T.DoubleSide});
+ scene.userData.asphalt=road;
  grassMap.wrapS=grassMap.wrapT=T.RepeatWrapping;grassMap.anisotropy=4;
  const grass=new T.MeshLambertMaterial({map:grassMap,color:0xebedd5,side:T.DoubleSide});
  const treeMats=treePhotos.map(map=>new T.MeshBasicMaterial({map,side:T.DoubleSide,alphaTest:.38,alphaToCoverage:true,color:0xd6ddbc}));
@@ -436,8 +450,9 @@ function buildTrack(scene,asphalt,grassMap,treePhotos){
  }
  // Start gantry, grid boxes, and kilometre boards give the circuit a race-day scale.
  const gate=new T.Group();scene.add(gate);place(gate,0,0);
- const rail=lam(0x68777c);for(const x of [-7,7])box(gate,.27,5.6,.35,rail,x,2.8,0);
- box(gate,14.5,1.05,.52,lam(0x1e3139),0,5.5,0);
+ // Keep both uprights beyond the guardrails, including at sprint finishes.
+ const rail=lam(0x68777c);for(const x of [-gantryHalfWidth,gantryHalfWidth])box(gate,.27,5.6,.35,rail,x,2.8,0);
+ box(gate,2*gantryHalfWidth+.5,1.05,.52,lam(0x1e3139),0,5.5,0);
  const banner=new T.Mesh(new T.PlaneGeometry(13.8,.94),nameplate('N O R D S C H L E I F E','#152831','#e6f5ec'));banner.rotation.y=Math.PI;banner.position.set(0,5.5,-.27);gate.add(banner);
  const checker=texture(64,16,(c)=>{for(let x=0;x<16;x++)for(let y=0;y<2;y++){c.fillStyle=(x+y)%2?'#292b2d':'#e6e7da';c.fillRect(x*4,y*8,4,8);}});
  const line=new T.Mesh(new T.PlaneGeometry(11.7,1),new T.MeshLambertMaterial({map:checker}));line.rotation.x=-Math.PI/2;line.position.y=.04;gate.add(line);
@@ -450,12 +465,13 @@ function buildTrack(scene,asphalt,grassMap,treePhotos){
  return sprintFinish;
 }
 const postMaterial=lam(0x7d8580),postGeometry=new T.BoxGeometry(1,1,1);
+const gantryHalfWidth=9.35;
 const brakingCorners=[570,1510,4260,5680,7350,8380,9980,13110,15740,18480];
 const brakeBoards=brakingCorners.flatMap(corner=>[100,50].map(before=>({
   s:corner-before,lane:-(Math.sign(curvature(corner,28))||1)*8.2,before,
   width:.64,length:.055
 })));
-export const trackPosts=[...brakeBoards,...[0,3200].flatMap(s=>[-7,7].map(lane=>({
+export const trackPosts=[...brakeBoards,...[0,3200].flatMap(s=>[-gantryHalfWidth,gantryHalfWidth].map(lane=>({
   s,lane,sprintOnly:s===3200,width:.15,length:.19
 })))];
 function circuitFurniture(scene){

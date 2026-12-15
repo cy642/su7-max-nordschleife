@@ -23,7 +23,7 @@ export function createSimState() {
     launchBoostTimer: 0,
     shake: 0,           // camera vibration impulse 0..1
     rewindsLeft: 3,
-    rewindBuf: [],      // ring buffer of recent snapshots (max 48 samples @ ~6Hz = 8s)
+    rewindBuf: [],      // recent samples, including the last three rewind windows
     rewindAcc: 0
   };
 }
@@ -132,21 +132,23 @@ export function evaluateLaunch(sim, gasHeld) {
   return 'good';
 }
 
-// Ring buffer snapshot recording for 3-second Rewind
-export function pushRewindSnapshot(sim, snapshot, dt) {
+// Build the snapshot only on a sampling tick. Ten samples per second keep the
+// three-second jump accurate to within one tenth of a second at any frame rate.
+export const REWIND_INTERVAL = .1;
+export function pushRewindSnapshot(sim, capture, dt) {
   sim.rewindAcc += dt;
-  if (sim.rewindAcc < 0.16) return;
-  sim.rewindAcc = 0;
-  sim.rewindBuf.push(snapshot);
-  if (sim.rewindBuf.length > 52) sim.rewindBuf.shift();
+  if (sim.rewindAcc < REWIND_INTERVAL - 1e-9) return;
+  sim.rewindAcc = Math.max(0, sim.rewindAcc - REWIND_INTERVAL);
+  sim.rewindBuf.push(typeof capture === 'function' ? capture() : capture);
+  if (sim.rewindBuf.length > 92) sim.rewindBuf.shift();
 }
 
-export function popRewindSnapshot(sim, secondsBack = 3.0) {
-  if (sim.rewindsLeft <= 0 || sim.rewindBuf.length < 4) return null;
-  const steps = Math.min(sim.rewindBuf.length - 1, Math.round(secondsBack / 0.16));
-  const targetIdx = Math.max(0, sim.rewindBuf.length - 1 - steps);
-  const snap = sim.rewindBuf[targetIdx];
-  sim.rewindBuf = sim.rewindBuf.slice(0, targetIdx + 1);
+export function popRewindSnapshot(sim, secondsBack = 3) {
+  const buffer = sim.rewindBuf;
+  if (sim.rewindsLeft <= 0 || buffer.length < 4) return null;
+  const steps = Math.max(1, Math.round((secondsBack - sim.rewindAcc) / REWIND_INTERVAL));
+  buffer.length = Math.max(1, buffer.length - steps);
+  sim.rewindAcc = 0;
   sim.rewindsLeft--;
-  return snap;
+  return buffer[buffer.length - 1];
 }

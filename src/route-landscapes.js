@@ -38,11 +38,11 @@ function buildStartGantry(sample,kit,theme) {
   const p=sample(0),yaw=Math.atan2(p.tx,p.tz);
   const accent=parseInt(theme.accent.replace('#',''),16);
   for(const side of [-1,1]){
-    kit.add(...roadside(p,side*7.8,3.6),.48,7.2,.52,0x2e3b44,yaw);
-    kit.add(...roadside(p,side*7.55,6.6),.20,.26,.58,accent,yaw,kit.cube,kit.glow);
+    kit.add(...roadside(p,side*9.4,3.6),.48,7.2,.52,0x2e3b44,yaw);
+    kit.add(...roadside(p,side*9.12,6.6),.20,.26,.58,accent,yaw,kit.cube,kit.glow);
   }
-  kit.add(...roadside(p,0,7.05),16.4,.95,.68,0x212c34,yaw);
-  kit.add(...roadside(p,0,6.52),15.6,.15,.72,accent,yaw,kit.cube,kit.glow);
+  kit.add(...roadside(p,0,7.05),19.55,.95,.68,0x212c34,yaw);
+  kit.add(...roadside(p,0,6.52),18.8,.15,.72,accent,yaw,kit.cube,kit.glow);
   for(let i=-2;i<=2;i++){
     kit.add(...roadside(p,i*1.9,7.05),.42,.38,.74,i===0?0x76fff2:0xff5a46,yaw,kit.cube,kit.glow);
   }
@@ -52,6 +52,28 @@ function buildRoad(scene,route,sample,kit,land,theme,weather) {
   const {length}=route,style=theme.road,night=theme.night;
   const wet=weather==='rain';
   const pavement=new T.MeshLambertMaterial({map:asphaltTexture(style.asphaltBase,wet),vertexColors:true});
+  // Cheap wet-film highlights in road space. Sample the existing asphalt grain
+  // to break up the reflections, with stronger grazing light on the wet line.
+  if (wet || night) {
+    pavement.onBeforeCompile = shader => {
+      shader.uniforms.filmStrength={value:wet?1:.26};
+      shader.uniforms.edgeLeft={value:new T.Color(style.neonDeck?0x38d7ff:style.lampColor||0xaec8e8)};
+      shader.uniforms.edgeRight={value:new T.Color(style.neonDeck?0xed59ff:style.lampColor||0xaec8e8)};
+      shader.fragmentShader = 'uniform float filmStrength; uniform vec3 edgeLeft, edgeRight;\n' +
+        shader.fragmentShader.replace('#include <opaque_fragment>', `
+          float lane = vMapUv.x * 2. - 1.;
+          float grain = texture2D(map, vec2(vMapUv.x * 2., vMapUv.y * 1.7)).g;
+          float glaze = pow(1. - clamp(dot(normal, normalize(vViewPosition)),0.,1.), 3.);
+          float fleck = clamp(grain * 19., .23, 1.);
+          float pulse = .5 + .5*cos(vMapUv.y * 2.88);
+          float edge = pow(abs(lane), 2.) * (.14 + pulse * .24);
+          vec3 reflection = mix(edgeLeft, edgeRight, smoothstep(-.65,.65,lane));
+          outgoingLight += (.12 + glaze) * filmStrength * fleck *
+            (vec3(.074,.099,.14) + reflection * edge);
+          #include <opaque_fragment>
+        `);
+    };
+  }
   const verges=new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide});
   const marking=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide});
   const materialList=[pavement,verges,marking,land?.material];

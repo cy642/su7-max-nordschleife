@@ -81,25 +81,46 @@ export function buildShowroom(garage) {
 
   // Expansive polished studio floor
   const floorMat = new T.MeshStandardMaterial({
-    color: 0x16242e, roughness: 0.26, metalness: 0.48
+    color: 0x16242e, roughness: 0.26, metalness: 0.26, envMapIntensity: .28
   });
   const ground = new T.Mesh(new T.PlaneGeometry(280, 280), floorMat);
   ground.rotation.x = -Math.PI / 2;
   ground.position.y = -0.026;
   garage.add(ground);
 
-  // Subtle architectural grid
-  const grid = new T.GridHelper(110, 88, 0x2b4552, 0x182a35);
-  grid.position.y = -0.02;
-  grid.material.transparent = true;
-  grid.material.opacity = 0.42;
-  garage.add(grid);
+  // A continuous curved cyclorama with a backlit band at floor level.
+  const wallCanvas = document.createElement('canvas');
+  wallCanvas.width = 1024; wallCanvas.height = 512;
+  const ctx = wallCanvas.getContext('2d');
+  const wash = ctx.createLinearGradient(0, 0, 0, 512);
+  for (const [stop, color] of [[0, '#060d18'], [.44, '#112130'], [.73, '#233d50'],
+                              [.89, '#4d8194'], [.95, '#96d9dc'], [.96, '#0c1622'], [1, '#293e48']]) {
+    wash.addColorStop(stop, color);
+  }
+  ctx.fillStyle = wash; ctx.fillRect(0, 0, 1024, 512);
+  for (let i = 0; i < 16; i++) {
+    const x = i * 64;
+    const slat = ctx.createLinearGradient(x, 0, x + 64, 0);
+    slat.addColorStop(0, '#05112a50');
+    slat.addColorStop(1, '#bdeaff0a');
+    ctx.fillStyle = slat; ctx.fillRect(x, 0, 64, 485);
+    ctx.fillStyle = '#02121f66'; ctx.fillRect(x, 0, 2, 485);
+  }
+  ctx.fillStyle = '#eaffff'; ctx.fillRect(0, 484, 1024, 3);
+  const wallMap = new T.CanvasTexture(wallCanvas);
+  wallMap.colorSpace = T.SRGBColorSpace;
+  wallMap.wrapS = T.RepeatWrapping; wallMap.repeat.x = 5;
+  const backdrop = new T.Mesh(new T.CylinderGeometry(14, 14, 14, 96, 1, true),
+    new T.MeshBasicMaterial({map:wallMap, side:T.BackSide, toneMapped:false, fog:false}));
+  backdrop.position.y = 6.96;
+  garage.add(backdrop);
 
   // Precision radial turntable decal
   const podium = new T.Mesh(
     new T.PlaneGeometry(11.6, 11.6),
     new T.MeshBasicMaterial({map: turntableTexture(), transparent: true, depthWrite: false})
   );
+  podium.renderOrder = -2;
   podium.rotation.x = -Math.PI / 2;
   podium.position.y = -0.012;
   garage.add(podium);
@@ -134,23 +155,11 @@ export function buildShowroom(garage) {
   canopy.add(upperHalo);
   garage.add(canopy);
 
-  // Background architectural studio ribs for 360° parallax depth
-  const ribGeo = new T.BoxGeometry(0.16, 6.5, 0.42);
-  const ribGlowGeo = new T.BoxGeometry(0.035, 5.2, 0.05);
-  for (let i = 0; i < 16; i++) {
-    const a = (i / 16) * Math.PI * 2;
-    const r = 14.5;
-    const pillar = new T.Mesh(ribGeo, frameMat);
-    pillar.position.set(Math.sin(a) * r, 3.1, Math.cos(a) * r);
-    pillar.rotation.y = a;
-    garage.add(pillar);
-    if (i % 2 === 0) {
-      const strip = new T.Mesh(ribGlowGeo, i % 4 === 0 ? accentMat : subRingMat);
-      strip.position.set(Math.sin(a) * (r - 0.23), 2.6, Math.cos(a) * (r - 0.23));
-      strip.rotation.y = a;
-      garage.add(strip);
-    }
-  }
+  // A rim under the platform catches the accent without a reflection pass.
+  const halo = new T.Mesh(new T.RingGeometry(3.18, 3.24, 192), subRingMat);
+  halo.rotation.x = -Math.PI / 2;
+  halo.position.y = -.009;
+  garage.add(halo);
 
   // Volumetric floating studio bokeh motes
   const DUST_COUNT = 120;
@@ -185,6 +194,7 @@ export function buildShowroom(garage) {
   function setMood(id) {
     const m = STUDIO_MOODS[id] || STUDIO_MOODS.night;
     currentMood = Object.hasOwn(STUDIO_MOODS, id) ? id : 'night';
+    backdrop.material.color.setHex(currentMood === 'sunset' ? 0xffb082 : currentMood === 'studio' ? 0xffffff : 0xa4c9de);
     bg.setHex(m.bg);
     garage.fog.color.setHex(m.bg);
     garage.fog.density = m.fog;
@@ -214,5 +224,6 @@ export function buildShowroom(garage) {
     dustGeo.attributes.position.needsUpdate = true;
   }
 
+  setMood('night');
   return {setAccent, setMood, update};
 }
