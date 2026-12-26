@@ -43,9 +43,9 @@ export function createTestDriveControls(carRoot) {
     panel.append(b);return b;
   }
   const lampButton = button('近光灯'), hornButton = button('鸣笛');
-  let active = false, enabled = false, raceBeam = false, audible = false, unavailable = false;
-  let soundEnabled = () => false;
-  let audio, hornGain, revision = 0, pending = false;
+  let active = false, enabled = false, raceBeam = false, audible = false;
+  let audio;
+  let honking=false,hornTimer;
 
   function sync() {
     if (hiddenHost) hiddenHost.hidden=!active;
@@ -54,8 +54,8 @@ export function createTestDriveControls(carRoot) {
     lampButton.textContent = '近光 · '+(lights.visible?'开':'关');
     lampButton.setAttribute('aria-pressed',String(lights.visible));
     lampButton.title = '切换近光灯（L）';
-    hornButton.disabled = !audible || unavailable;
-    hornButton.textContent = !audible?'鸣笛 · 静音':unavailable?'鸣笛不可用':hornGain?'鸣笛中':'鸣笛';
+    hornButton.disabled = !audible;
+    hornButton.textContent = !audible?'鸣笛 · 静音':honking?'鸣笛中':'鸣笛';
     hornButton.title = audible?'短鸣一声（H）':'请先打开游戏声音';
   }
   function setRaceBeam(on) {
@@ -65,50 +65,18 @@ export function createTestDriveControls(carRoot) {
   }
   function getBeam() { return lights.visible; }
   function quiet() {
-    revision++;
-    pending = false;
-    if (hornGain) {hornGain.disconnect();hornGain=null;}
+    clearTimeout(hornTimer);
+    honking=false;
   }
   function toggle() {
     if (!active) return;
-    enabled=!enabled;sync();
+    enabled=!enabled;raceBeam=false;sync();
   }
-  async function honk() {
-    if (!active || !soundEnabled() || pending || hornGain || unavailable) return;
-    const request = ++revision;
-    pending = true;
-    try {
-      audio ??= new (window.AudioContext || window.webkitAudioContext)();
-      if (audio.state!=='running') await audio.resume();
-      if (revision!==request || !active || !soundEnabled()) return;
-      const t=audio.currentTime, gain=audio.createGain();
-      hornGain=gain;
-      gain.gain.setValueAtTime(.001,t);
-      gain.gain.exponentialRampToValueAtTime(.057,t+.018);
-      gain.gain.setValueAtTime(.057,t+.19);
-      gain.gain.exponentialRampToValueAtTime(.001,t+.27);
-      gain.connect(audio.destination);
-      const filter=audio.createBiquadFilter();
-      filter.type='lowpass';filter.frequency.value=1550;filter.Q.value=.6;filter.connect(gain);
-      let voices=2;
-      for (const pitch of [405,505]) {
-        const osc=audio.createOscillator();
-        osc.frequency.value=pitch;osc.type='sawtooth';osc.connect(filter);
-        osc.onended=()=>{
-          osc.disconnect();
-          if (--voices===0) {
-            filter.disconnect();gain.disconnect();
-            if(hornGain===gain){hornGain=null;sync();}
-          }
-        };
-        osc.start(t);osc.stop(t+.28);
-      }
-    } catch {
-      unavailable=true;quiet();
-    } finally {
-      if(revision===request) pending=false;
-      sync();
-    }
+  function honk() {
+    if (!active || !audio?.active || honking) return;
+    if(!audio.play('horn',{group:'drive',level:.49,cooldown:.45}))return;
+    honking=true;sync();
+    hornTimer=setTimeout(()=>{honking=false;sync();},530);
   }
   lampButton.onclick=toggle;hornButton.onclick=honk;
   window.addEventListener('keydown',e=>{
@@ -118,7 +86,7 @@ export function createTestDriveControls(carRoot) {
     if(e.code==='KeyH'){e.preventDefault();honk();}
   });
   function update(nextActive) {
-    const nextAudible=Boolean(soundEnabled());
+    const nextAudible=Boolean(audio?.active);
     if (active===nextActive && audible===nextAudible) return;
     active=nextActive;audible=nextAudible;
     if(!active || !audible) quiet();
@@ -127,10 +95,10 @@ export function createTestDriveControls(carRoot) {
   function reset() {
     active=false;enabled=false;raceBeam=false;quiet();sync();
   }
-  function bindPanel(container,readSound) {
+  function bindPanel(container,engine) {
     hiddenHost=container.hidden?container:null;
     container.append(panel);
-    soundEnabled=readSound;audible=Boolean(readSound());sync();
+    audio=engine;audible=engine.active;sync();
   }
   setVehicle('max');sync();
   return {setVehicle, bindPanel, update, reset, setRaceBeam, getBeam};

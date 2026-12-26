@@ -57,7 +57,7 @@ export function createContacts(sample,step,lap,posts=[]) {
   const speed=(car,b,nx,nz)=>(nx*b.tx+nz*b.tz)*car.v*Math.cos(car.h||0)+(-nx*b.tz+nz*b.tx)*car.slip;
   return function resolve(cars,sprint=true) {
     let touched=false, wall=false;
-    let wallSpeed=0;
+    let wallSpeed=0, impactSpeed=0, impactSide=0;
     const boxes=cars.map(c=>footprint(sample,c));
     for(let pass=0;pass<32;pass++) {
       let deepest=0;
@@ -93,13 +93,20 @@ export function createContacts(sample,step,lap,posts=[]) {
           adjust(car,a,-nx,-nz,move,impulse);
           adjust(cars[j],b,nx,nz,move,impulse);
           boxes[i]=footprint(sample,car); boxes[j]=footprint(sample,cars[j]);
-          deepest=Math.max(deepest,depth); if(j===0) touched=true;
+          deepest=Math.max(deepest,depth);
+          if(j===0) {
+            touched=true;
+            if(2*impulse>=impactSpeed){
+              impactSpeed=2*impulse;
+              impactSide=Math.max(-1,Math.min(1,(car.lane-cars[j].lane)/2.3));
+            }
+          }
         }
       }
       if(deepest<.001) break;
     }
     // Resolve tangential friction only once, independent of solver passes.
     if(wall && cars[0].v>0)cars[0].v*=1-Math.min(.24,wallSpeed*.018);
-    return {touched,wall};
+    return {touched,wall,wallSpeed,impactSpeed,impactSide};
   };
 }

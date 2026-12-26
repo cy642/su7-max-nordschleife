@@ -13,6 +13,36 @@ def run():
         page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
         page.goto((Path(__file__).resolve().parents[1] / 'index.html').as_uri() + '?qa=1')
         page.wait_for_function('!!window.__qa', timeout=60000)
+        assert page.evaluate("__qa.sound().context") == 'idle'
+        page.locator('#mixBtn').click()
+        page.wait_for_function("__qa.sound().context==='running' && __qa.sound().clips.length===14")
+        page.locator('[data-mix=traffic]').fill('47')
+        page.locator('#mixMute').click()
+        assert page.locator('#audio').get_attribute('aria-pressed') == 'false'
+        page.reload()
+        page.wait_for_function('!!window.__qa')
+        page.locator('#mixBtn').click()
+        assert page.locator('[data-mix=traffic]').input_value() == '47'
+        assert page.evaluate("__qa.sound().context") == 'idle'
+        page.locator('#mixReset').click()
+        page.wait_for_function("__qa.sound().context==='running' && __qa.sound().clips.length===14")
+        page.locator('#primary').click()
+        page.locator('[data-weather=rain]').click()
+        page.locator('#startBtn').click()
+        page.keyboard.down('w')
+        page.evaluate("__qa.advance(5.1)")
+        page.wait_for_function("__qa.sound().voices.includes('motor')")
+        voices = page.evaluate("__qa.sound().voices")
+        assert 'rain' in voices and any(k.startswith('car') for k in voices), voices
+        page.keyboard.press('m')
+        assert page.evaluate("__qa.sound().voices.length===0 && __qa.sound().shots===0")
+        page.keyboard.press('m')
+        page.wait_for_function("__qa.sound().voices.includes('motor')")
+        page.keyboard.up('w')
+        page.keyboard.press('Escape')
+        assert page.evaluate("__qa.sound().voices.length===0 && __qa.sound().shots===0")
+        page.locator('#tertiary').click()
+        page.locator('[data-weather=clear]').click()
         page.evaluate("""() => {
           window.clickId=id=>document.getElementById(id).click();
           window.key=(code,down)=>window.dispatchEvent(new KeyboardEvent(down?'keydown':'keyup',{code}));

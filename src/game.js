@@ -2,7 +2,9 @@ import {createAirfieldScene,placeOnRunway} from './airfield.js';
 import {pursuitPlan,stepPursuitTarget,racingLinePlan,judgeLineGate,MISS_SECONDS} from './club-events.mjs';
 import {RUNWAY,runwaySample,newRunwayTrial,stepRunwayTrial} from './airfield-run.mjs';
 import {checkpointPlan,speedTraps,speedTrapTarget,crossingFraction,eliminationRounds,recordEliminationCrossings,cutOrder} from './challenges.mjs';
-import {paceSettings,rivalProfile,rivalRoad,rivalSpeed,planTraffic,competitionRecordGroup} from './competition.mjs';
+import {createRaceAudio} from './race-audio.js';
+import {passCue} from './audio-mix.mjs';
+import {paceSettings,stepRacePack,driverStyle,competitionRecordGroup} from './competition.mjs';
 import * as T from 'three';
 import {carModel,setupStage,place,section,trackPosts} from './scene.js';
 import {ROUTES,selectTrack,sample,curvature,LENGTH,STEP} from './track.mjs';
@@ -180,70 +182,100 @@ function paintBoost(){
 }
 function useBoost(){
  if(state!=='race'||!toggleBoost(boost,elapsed,vehicle.id,player.gear))return;
- paintBoost();const on=boost.end>elapsed;beep(on);if(on)haptic(28);
+ paintBoost();
+ if(boost.end>elapsed){audio.play('boost',{group:'drive',level:.38,rate:.97});haptic(28);}
+ else beep(false);
 }
 $('boostControl').addEventListener('pointerdown',e=>{if(e.button===0){e.preventDefault();useBoost();}});
 $('boostControl').addEventListener('click',e=>{if(e.detail===0)useBoost();});
 
 const lookDirection=new T.Vector3(0,-.072,1);
-let soundOn=false,ctx,osc,amp,invOsc,invGain,wind,windGain,lowOsc,lowGain,tyreFilter,tyreGain,rainGain,tunnelEcho;
 let tunnelCover=0;
-function audioInit(){
- if(ctx)return;ctx=new (window.AudioContext||window.webkitAudioContext)();
- osc=ctx.createOscillator();amp=ctx.createGain();osc.type='sine';osc.frequency.value=75;amp.gain.value=0;osc.connect(amp).connect(ctx.destination);osc.start();
- invOsc=ctx.createOscillator();invGain=ctx.createGain();invOsc.type='triangle';invOsc.frequency.value=220;invGain.gain.value=0;invOsc.connect(invGain).connect(ctx.destination);invOsc.start();
- lowOsc=ctx.createOscillator();lowGain=ctx.createGain();lowGain.gain.value=0;lowOsc.type='triangle';lowOsc.connect(lowGain).connect(ctx.destination);lowOsc.start();
- const b=ctx.createBuffer(1,ctx.sampleRate*2,ctx.sampleRate),a=b.getChannelData(0);for(let i=0;i<a.length;i++)a[i]=Math.random()*2-1;
- const src=ctx.createBufferSource();src.buffer=b;src.loop=true;
- wind=ctx.createBiquadFilter();wind.type='lowpass';windGain=ctx.createGain();windGain.gain.value=0;src.connect(wind).connect(windGain).connect(ctx.destination);
- tyreFilter=ctx.createBiquadFilter();tyreFilter.type='bandpass';tyreFilter.Q.value=1.5;tyreGain=ctx.createGain();tyreGain.gain.value=0;src.connect(tyreFilter).connect(tyreGain).connect(ctx.destination);
- const rainFilter=ctx.createBiquadFilter();rainFilter.type='highpass';rainFilter.frequency.value=1400;rainGain=ctx.createGain();rainGain.gain.value=0;src.connect(rainFilter).connect(rainGain).connect(ctx.destination);
- src.start();
- const reflection=ctx.createDelay(.2),repeat=ctx.createGain();reflection.delayTime.value=.096;repeat.gain.value=.24;
- tunnelEcho=ctx.createGain();tunnelEcho.gain.value=0;
- amp.connect(reflection);tyreGain.connect(reflection);reflection.connect(repeat).connect(reflection);
- reflection.connect(tunnelEcho).connect(ctx.destination);
+const audio=createRaceAudio(paintSound);
+const mixLabels={master:'主音量',drive:'电驱与车身',traffic:'对手与超车',road:'路面与天气',cues:'赛事提示'};
+function paintSound(){
+ const button=$('audio'),on=audio.active;
+ button.setAttribute('aria-pressed',String(on));
+ button.title=audio.failed?'音频不可用':(on?'静音':'开启声音')+' (M)';
+ $('audioState').textContent=audio.failed?'不可用':on?'开':'关';
+ if($('mixMute')){
+   $('mixMute').textContent=on?'静音':'开启声音';
+   $('mixMute').setAttribute('aria-pressed',String(!on));
+ }
 }
+function toggleSound(){
+ const enable=!audio.active;
+ audio.set({enabled:enable,master:audio.settings.master||72});
+ if(enable)audio.audition('cues');
+}
+function mixPanel(){
+ return '<div class="mixPanel"><div class="mixHeader"><strong>声音设置</strong>'+
+   '<button id="mixMute"></button><button id="mixReset">恢复默认</button></div>'+
+   Object.entries(mixLabels).map(([key,label])=>'<label>'+label+'<input type="range" min="0" max="100" value="'+
+     audio.settings[key]+'" data-mix="'+key+'"><output>'+audio.settings[key]+'%</output></label>').join('')+'</div>';
+}
+function bindMixer(){
+ paintSound();
+ const sliders=document.querySelectorAll('[data-mix]');
+ $('mixMute').onclick=()=>{toggleSound();sync();};
+ $('mixReset').onclick=()=>{audio.reset();sync();audio.audition('cues');};
+ function sync(){
+   for(const el of sliders){
+     el.value=audio.settings[el.dataset.mix];
+     el.nextElementSibling.textContent=el.value+'%';
+   }
+ }
+ for(const el of sliders){
+   el.oninput=()=>{
+     audio.set({[el.dataset.mix]:Number(el.value)});
+     el.nextElementSibling.textContent=el.value+'%';
+   };
+   el.onchange=()=>audio.audition(el.dataset.mix);
+ }
+}
+function openMixer(){
+ if(!ready||!['garage','race','countdown'].includes(state))return;
+ modeBeforeModal=state;state='help';
+ dialog('调音台',mixPanel()+'<p>松开滑块试听。驾驶席会隔绝一部分风噪，驶入隧道时能听见回声。</p>',
+   [[modeBeforeModal==='garage'?'返回车库':'继续驾驶',overlayResume]]);
+ bindMixer();
+}
+$('audio').onclick=toggleSound;
+$('mixBtn').onclick=openMixer;
+paintSound();
+// Warm the decoder on an actual interaction, never on page load.
+document.addEventListener('pointerdown',e=>{
+ if(e.isTrusted&&!e.target.closest('#audio'))audio.wake();
+},{capture:true});
+document.addEventListener('keydown',e=>{if(e.isTrusted&&!e.repeat)audio.wake();},{capture:true});
+$('garageInfo').addEventListener('click',e=>{if(e.target.closest('[data-vid]'))beep(true);});
+$('raceDock').addEventListener('click',e=>{
+ if(e.target.closest('[data-rid],[data-panel],[data-ev],[data-cat],[data-diff],[data-weather],[data-mode],[data-tune],[data-paint]'))beep(false);
+});
 function brakeLights(){return inputs.handbrake||(player.gear===-1?inputs.gas:inputs.brake);}
 function tractionInput(){return player.gear===-1?inputs.brake:inputs.gas;}
 function audioUpdate(){
- if(!ctx)return;
- const active=soundOn&&state==='race',t=ctx.currentTime,v=Math.abs(player.v);
- const boosting=Boolean(inputs.boost&&inputs.gas&&player.gear===1);
- tunnelEcho.gain.setTargetAtTime(active?.43*tunnelCover:0,t,.10);
- osc.frequency.setTargetAtTime((78+v*7.7)*(boosting?1.16:1),t,.07);
- invOsc.frequency.setTargetAtTime((240+v*24)*(boosting?1.18:1),t,.06);
- invGain.gain.setTargetAtTime(active&&v>2?(.004+.011*(tractionInput()?1:.25))*(boosting?1.35:1)*Math.min(1,v/14):0,t,.06);
- lowOsc.frequency.setTargetAtTime((36+v*2.8)*(boosting?1.12:1),t,.08);
- amp.gain.setTargetAtTime(active?(.006+.025*(tractionInput()?1:.3))*(boosting?1.25:1)*Math.min(1,v/5):0,t,.05);
- lowGain.gain.setTargetAtTime(active&&v>1?.010:0,t,.07);
- wind.frequency.setTargetAtTime(340+v*22,t,.15);windGain.gain.setTargetAtTime(active?.09*(v/74)**1.4:0,t,.12);
- const driftScrub=driftState.active?.58:0;
- const scrub=clamp(Math.abs(player.roll||0)*22+(inputs.handbrake?.68:brakeLights()?.24:0)+driftScrub,0,1.25);
- const abrasive=Math.abs(player.lane)>5.55;
- tyreFilter.frequency.setTargetAtTime(abrasive?520:driftState.active?1120+v*6:710+v*5.5,t,.12);
- tyreGain.gain.setTargetAtTime(active?Math.min(v/22,1)*(.013+.088*scrub+(abrasive?.07:0)):0,t,.11);
- rainGain.gain.setTargetAtTime(active&&weatherId==='rain'&&!onRunway()?.026*(1-tunnelCover*.7):0,t,.18);
-}
-function beep(high=false){if(!soundOn||!ctx)return;let o=ctx.createOscillator(),g=ctx.createGain(),t=ctx.currentTime;o.frequency.value=high?980:590;g.gain.setValueAtTime(.05,t);g.gain.exponentialRampToValueAtTime(.001,t+.17);o.connect(g).connect(ctx.destination);o.start(t);o.stop(t+.18);}
-function playImpact(heavy=false){
- if(!soundOn||!ctx)return;
- const t=ctx.currentTime,o=ctx.createOscillator(),g=ctx.createGain();
- o.type='sawtooth';o.frequency.setValueAtTime(heavy?125:95,t);o.frequency.exponentialRampToValueAtTime(34,t+.22);
- g.gain.setValueAtTime(heavy?.12:.08,t);g.gain.exponentialRampToValueAtTime(.001,t+.24);
- o.connect(g).connect(ctx.destination);o.start(t);o.stop(t+.25);
-}
-function playSkillChime(){
- if(!soundOn||!ctx)return;
- const t=ctx.currentTime;
- [660,990].forEach((freq,i)=>{
-   const o=ctx.createOscillator(),g=ctx.createGain();
-   o.type='triangle';o.frequency.setValueAtTime(freq,t+i*.065);
-   g.gain.setValueAtTime(.045,t+i*.065);g.gain.exponentialRampToValueAtTime(.001,t+i*.065+.14);
-   o.connect(g).connect(ctx.destination);o.start(t+i*.065);o.stop(t+i*.065+.15);
+ if(state!=='race'){
+   if(state!=='countdown'&&state!=='finished')audio.quiet();
+   return;
+ }
+ if(!audio.active)return;
+ const runway=onRunway(),lane=Math.abs(player.lane);
+ const bend=!runway&&lane>4.58&&lane<5.8?curvature(player.s,16):0;
+ const kerb=routeInfo.id==='nord'?Math.abs(bend)>.00065:
+   Math.abs(bend)>.0072&&(bend*player.lane>0||Math.abs(bend)>.012)&&tunnelCover<.5;
+ audio.drive(player,inputs,rivals,{
+   wet:weatherId==='rain',cover:tunnelCover,runway,drift:driftState.active,
+   cabin:viewMode===3&&!lookingBack,kerb,rear:lookingBack||player.gear===-1&&viewMode>=2
  });
 }
-$('audio').onclick=()=>{try{audioInit();ctx.resume();soundOn=!soundOn;$('audio').setAttribute('aria-pressed',String(soundOn));$('audio').textContent='声音 · '+(soundOn?'开':'关');audioUpdate();}catch{$('audio').textContent='音频不可用';}};
+function beep(high=false){audio.play('confirm',{rate:high?1:.69,level:high ? .24 : .18});}
+function playSkillChime(){audio.play('confirm',{rate:1.24,level:.23,cooldown:.32});}
+function finishAudio(success,completed){
+ audio.quiet();
+ if(success)audio.play('finish',{level:.42});
+ else beep(completed);
+}
 function bind(id,fn){$(id).addEventListener('click',fn);}
 
 const keyMap={KeyW:'gas',ArrowUp:'gas',KeyS:'brake',ArrowDown:'brake',KeyA:'left',ArrowLeft:'left',KeyD:'right',ArrowRight:'right',Space:'handbrake'};
@@ -420,8 +452,8 @@ function radarPoints(vals){
 
 // Store physics and competition state together, after the gate and scoring
 // logic has finished for this tick. Keep render objects and input devices live.
-const carSnapshot = ({brakeTime,s,lane,v,h,slip,gear,reverseHold,steer,yawRate,roll,pitch,contact,finish}) =>
- ({brakeTime,s,lane,v,h,slip,gear,reverseHold,steer,yawRate,roll,pitch,contact,finish});
+const carSnapshot = ({racecraft,brakeTime,s,lane,v,h,slip,gear,reverseHold,steer,yawRate,roll,pitch,contact,finish}) =>
+ ({racecraft:racecraft?{...racecraft}:null,brakeTime,s,lane,v,h,slip,gear,reverseHold,steer,yawRate,roll,pitch,contact,finish});
 
 function captureRace(){
  const {rewindBuf,rewindAcc,rewindsLeft,...thermal}=simState;
@@ -451,7 +483,7 @@ function triggerRewind(){
  Object.assign(player,snap.player);
  rivals.length=0;
  for(const {car,pose} of snap.field){
-   Object.assign(car,pose);
+   Object.assign(car,pose,{racecraft:pose.racecraft?{...pose.racecraft}:null});
    rivals.push(car);
  }
  for(const car of [player,...rivals])remember(car);
@@ -468,7 +500,8 @@ function triggerRewind(){
  inputs.draft=hasRivals()?draftFactor(player,rivals):0;
  skillFeedTimer=0;$('skillFeed').hidden=true;
  simAcc=0;camFresh=true;rafTime=0;fx?.reset();
- moveChallengeMarker();showWing();haptic(30);playSkillChime();
+ moveChallengeMarker();showWing();haptic(30);
+ audio.quiet();audio.play('rewind',{rate:1.5,level:.37});
  announce('已回溯 '+jump.toFixed(1)+' 秒  ·  剩余 '+simState.rewindsLeft+' 次',1.35);
  updateHUD();audioUpdate();
 }
@@ -747,7 +780,7 @@ bind('snapBtn',()=>{
  c.font='600 '+Math.round(barH*.24)+'px Consolas,"Microsoft YaHei",monospace';
  const meta=(modeBeforePhoto==='garage'?'PERFORMANCE SHOWROOM':routeInfo.name+' · '+Math.round(Math.abs(player.v)*3.6)+' KM/H · '+getWeather(weatherId).label);
  c.textAlign='right';
- c.fillText(meta+'  |  NORDRUN 3.1',w-padX,cy);
+ c.fillText(meta+'  |  NORDRUN 3.2',w-padX,cy);
  // Shutter flash + download
  const flash=document.createElement('div');flash.className='shutterFlash';app.append(flash);
  setTimeout(()=>flash.remove(),450);
@@ -968,12 +1001,12 @@ function closeDialog(){ $('modal').hidden=true;overlayDrawn=false; }
 function dialog(title,html,acts){
  $('dialogTitle').textContent=title;$('dialogBody').innerHTML=html;
  ['primary','secondary','tertiary'].forEach((id,i)=>{let b=$(id),a=acts[i];b.hidden=!a;if(a){b.textContent=a[0];b.onclick=a[1];}});
- $('modal').hidden=false;$('dialogBody').scrollTop=0;resetKeys();audioUpdate();$('primary').focus({preventScroll:true});
+ $('modal').hidden=false;$('dialogBody').scrollTop=0;resetKeys();audio.quiet();$('primary').focus({preventScroll:true});
 }
 function overlayResume(){state=modeBeforeModal;closeDialog();rafTime=0;audioUpdate();}
 function help(){
  if(!$('modal').hidden||!ready)return;modeBeforeModal=state;state='help';
-  dialog('驾驶操作','<div class="rows"><div>加速 / 刹车<b>W / S　或 ↑ / ↓</b></div><div>倒车<b>停稳后继续按住 S 或 ↓</b></div><div>左转 / 右转<b>A / D　或 ← / →</b></div><div>手刹 / 起漂<b>空格</b></div><div>电控模式 / 走线引导<b>T 切换 / I 开关</b></div><div>时空回溯（3 秒）<b>Backspace（每场 3 次）</b></div><div>按住后视<b>Q</b></div><div>尾翼 / 车灯 / 视角<b>R / L / C</b></div><div>光学摄影模式<b>F（展厅与赛中均可定格）</b></div><div>幽灵车<b>G 显示 / 隐藏</b></div><div>暂停 / 继续<b>Esc 或 P</b></div><div>手柄<b>RT 油门 · LT 刹车 · A 手刹 · X Boost · Y 视角 · RB 尾翼 · Start 暂停</b></div></div><p>倒计时踩油门进入绿区可触发完美弹射起步；暖胎后抓地更强，过热会衰减；刹车与滑行可充能 KERS 缩短 Boost 冷却；赚取 CR 可在车库改装升级爱车。</p><details><summary>车辆与赛道资料</summary><p>2024 Xiaomi SU7 Max 三维模型由 <a href="https://sketchfab.com/3d-models/2024-xiaomi-su7-max-db30dd1e254243b4ba002c6ce65df052" target="_blank" rel="noopener">Ddiaz Design</a> 制作，依 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a> 使用。其余原创赛道、天气、漂移、光学摄影与遥测系统均为本游戏原创扩展。</p><p>纽北线路据 <a href="https://github.com/maciejb2k/nurburgring-nordschleife-geojson" target="_blank" rel="noopener">maciejb2k</a> 轨迹，环境素材来自 <a href="https://polyhaven.com/a/kloppenheim_03" target="_blank" rel="noopener">Poly Haven</a> 与 <a href="https://opengameart.org/content/high-res-tree-textures" target="_blank" rel="noopener">rubberduck</a>（CC0）。</p></details>',[['返回',overlayResume]]);
+  dialog('驾驶操作','<div class="rows"><div>加速 / 刹车<b>W / S　或 ↑ / ↓</b></div><div>倒车<b>停稳后继续按住 S 或 ↓</b></div><div>左转 / 右转<b>A / D　或 ← / →</b></div><div>手刹 / 起漂<b>空格</b></div><div>电控模式 / 走线引导<b>T 切换 / I 开关</b></div><div>时空回溯（3 秒）<b>Backspace（每场 3 次）</b></div><div>后视 / 静音<b>按住 Q / M</b></div><div>尾翼 / 车灯 / 视角<b>R / L / C</b></div><div>光学摄影模式<b>F（展厅与赛中均可定格）</b></div><div>幽灵车<b>G 显示 / 隐藏</b></div><div>暂停 / 继续<b>Esc 或 P</b></div><div>手柄<b>RT 油门 · LT 刹车 · A 手刹 · X Boost · Y 视角 · RB 尾翼 · Start 暂停</b></div></div><p>倒计时踩油门进入绿区可触发完美弹射起步；暖胎后抓地更强，过热会衰减；刹车与滑行可充能 KERS 缩短 Boost 冷却；赚取 CR 可在车库改装升级爱车。</p><details><summary>车辆与赛道资料</summary><p>2024 Xiaomi SU7 Max 三维模型由 <a href="https://sketchfab.com/3d-models/2024-xiaomi-su7-max-db30dd1e254243b4ba002c6ce65df052" target="_blank" rel="noopener">Ddiaz Design</a> 制作，依 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a> 使用。其余原创赛道、天气、漂移、光学摄影与遥测系统均为本游戏原创扩展。</p><p>纽北线路据 <a href="https://github.com/maciejb2k/nurburgring-nordschleife-geojson" target="_blank" rel="noopener">maciejb2k</a> 轨迹，环境素材来自 <a href="https://polyhaven.com/a/kloppenheim_03" target="_blank" rel="noopener">Poly Haven</a> 与 <a href="https://opengameart.org/content/high-res-tree-textures" target="_blank" rel="noopener">rubberduck</a>（CC0）。</p></details>',[['返回',overlayResume]]);
 }
 bind('help',()=>{
  help();
@@ -1002,7 +1035,9 @@ function pause(){
  if(state==='paused'){overlayResume();return;}
  if(!['race','countdown'].includes(state))return;
  modeBeforeModal=state;state='paused';
- dialog(inTestDrive()?'试驾已暂停':'比赛已暂停','<p>'+(onRunway()?'机场性能测试':routeInfo.name+' · '+section(player.s)[1])+'　·　'+timeString(elapsed)+'</p><p><label>画质　<select id="qualityPause" class="quality"></select></label></p>'+(modeBeforeModal==='race'&&!onRunway()?'<button class="small" id="recover">移回赛道</button>':'')+'<button class="small" id="pausePhoto">📷 打开光学摄影模式</button>',[['继续驾驶',overlayResume],['重新发车',startRace],inTestDrive()?['结束并查看报告',()=>resultDialog('试驾报告',[])]:['返回车库',garage]]);
+ dialog(inTestDrive()?'试驾已暂停':'比赛已暂停','<p>'+(onRunway()?'机场性能测试':routeInfo.name+' · '+section(player.s)[1])+'　·　'+timeString(elapsed)+'</p><p><label>画质　<select id="qualityPause" class="quality"></select></label></p>'+(modeBeforeModal==='race'&&!onRunway()?'<button class="small" id="recover">移回赛道</button>':'')+'<button class="small" id="pausePhoto">📷 打开光学摄影模式</button>'+
+   '<details class="mixDetails"><summary>声音设置</summary>'+mixPanel()+'</details>'+opponentList(),[['继续驾驶',overlayResume],['重新发车',startRace],inTestDrive()?['结束并查看报告',()=>resultDialog('试驾报告',[])]:['返回车库',garage]]);
+ bindMixer();
  if($('recover'))$('recover').onclick=recoverCar;
  if($('pausePhoto'))$('pausePhoto').onclick=openPhoto;
  const select=$('qualityPause');select.innerHTML=$('qualityGarage').innerHTML;select.value=quality;select.onchange=changeQuality;
@@ -1037,6 +1072,7 @@ function garage(){
 function startRace(){
  if(!ready)return;
  if(state==='photo')closePhoto();
+ audio.grid();tunnelCover=0;
  setCabinPreview(false);closeDialog();resetKeys();toggleShell(true);
  if(isCupEvent()){
    season=activeSeason()??newChampionship(difficulty,vehicle.id,carNames,cupType());
@@ -1086,7 +1122,7 @@ function startRace(){
  setMoreTools(false);
  $('pauseBtn').textContent=inTestDrive()?'试驾菜单':'暂停';
  resolveContacts=onRunway()?null:createContacts(sample,STEP,LENGTH,posts);simAcc=0;
- rivals.forEach((r,i)=>Object.assign(r,{grid:i,brakeTime:0,s:-(i+1)*7,lane:i%2?2.25:-2.25,targetLane:i%2?2.25:-2.25,v:0,slip:0,h:0,finish:null}));
+ rivals.forEach((r,i)=>Object.assign(r,{grid:i,racecraft:null,brakeTime:0,s:-(i+1)*7,lane:i%2?2.25:-2.25,targetLane:i%2?2.25:-2.25,v:0,slip:0,h:0,finish:null}));
  if(pursuit){player.s=startDistance;Object.assign(rivals[0],{s:startDistance+pursuit.lead,lane:-1.7});}
  lastRank=rivals.length+1;
  const ghostEvent=eventType==='time'||eventType==='practice';
@@ -1097,7 +1133,7 @@ function startRace(){
  $('lineBtn').hidden=onRunway();$('ghostToggle').hidden=!ghostEvent;paintGhostToggle();if(ghostCar)ghostCar.visible=false;
  $('driftHud').hidden=true;$('speedWarp').style.opacity='0';
  for(const car of [player,...rivals])remember(car);
- eye.up.set(0,1,0);camFresh=true;eye.clearViewOffset();eye.updateProjectionMatrix();rafTime=0;uiTick=1;showWing();paintWeather();beep();updateHUD();renderFrame(0,1);
+ eye.up.set(0,1,0);camFresh=true;eye.clearViewOffset();eye.updateProjectionMatrix();rafTime=0;uiTick=1;showWing();paintWeather();updateHUD();renderFrame(0,1);
 }
 bind('startBtn',startRace);
 
@@ -1140,7 +1176,7 @@ function logCareer(extra={}){
  try{localStorage.setItem('nordrun.profile',JSON.stringify(profile));}catch{}
  paintCareerBtn();
  if(!newlyUnlocked.length)return '';
- haptic(30);beep(true);
+ haptic(30);
  return '<div class="unlocked" role="status">成就解锁　'+newlyUnlocked.map(item=>item.icon+' '+item.title).join('　')+'</div>';
 }
 
@@ -1197,6 +1233,7 @@ function resultDialog(title,rows,promote=false,won=promote,meta={}){
    actions.push(['🔧 改装升级 ('+prog.cr+' CR)',()=>{garage();openShop('upgrades');}]);
  }
  dialog(title,rewardHtml+unlocks+'<div class="rows">'+rows.join('')+'</div>'+chartHtml+comparison,actions);
+ if(!inTestDrive())finishAudio(won||Boolean(meta.medalId),meta.finished!==false);
 }
 
 function finishChampionship(){
@@ -1234,6 +1271,7 @@ function finishChampionship(){
  const unlocks=logCareer({finished:true,won:place===1,champWon});
  const rewardHtml=settleRewardBanner({finished:true,won:place===1,podium:place<=3});
  dialog(title,rewardHtml+unlocks+'<div class="rows">'+rows.join('')+'</div>'+renderTraceSVG(raceTrace,routeInfo.accent||'#6be8e7'),actions);
+ finishAudio(place<=3||champWon,true);
 }
 
 function finish(){
@@ -1384,27 +1422,6 @@ function advanceChallenge(dt){
  }
 }
 
-function aiStep(dt){
- if(!rivals.length)return;
- const profile=rivalProfile(difficulty,vehicle.id);
- const weather=getWeather(weatherId);
- const weatherPace=Math.sqrt(weather.grip);
- const field=[...rivals,player];
- rivals.forEach(r=>{
-  const i=r.grid;
-  if(r.finish!==null){r.s+=dt*r.v;r.v=Math.max(0,r.v-1.7*dt);return;}
-  const road=rivalRoad(profile,r.s),bend=curvature(r.s+9,17);
-  const want=road.target*(1-i*.008)*weatherPace;
-  const apex=clamp(bend*140,-2.5,2.5),entry=clamp(curvature(r.s+r.v*.95+20,24)*130,-2.2,2.2);
-  const line=profile.skill.line;
-  const lane=clamp(r.home*(1-line*.55)+line*(apex-entry*.56)+Math.sin(r.s*.0033+i)*.38,-3.65,3.65);
-  const plan=planTraffic(r,field,lane,want,profile.braking*weather.brake);
-  r.slip=damp(r.slip||0,clamp((plan.lane-r.lane)*1.55,-2.4,2.4),4.0,dt);
-  r.lane+=r.slip*dt;r.h=damp(r.h||0,Math.atan2(r.slip,Math.max(8,r.v)),5,dt);
-  r.v=rivalSpeed(profile,r.v,plan.target,road.grade,i,dt);r.s+=r.v*dt;
- });
-}
-
 function step(dt){
  remember(player);for(const rival of rivals)remember(rival);
  wing=damp(wing,wingOpen?1:0,4.2,dt);
@@ -1414,7 +1431,8 @@ function step(dt){
    if(inputs.gas>0&&!inputs.brake&&!inputs.handbrake)simState.launchZone=clamp(simState.launchZone+dt*.52*inputs.gas,0,1);
    else simState.launchZone=clamp(simState.launchZone-dt*.75,0,1);
    let prev=Math.ceil(remaining);remaining=Math.max(0,remaining-dt);
-   if(Math.ceil(remaining)!==prev){beep(remaining===0);if(remaining===0)haptic(40);}
+   if(remaining<=2.86&&remaining+dt>2.86)audio.count(false);
+   if(Math.ceil(remaining)!==prev){audio.count(remaining===0);if(remaining===0)haptic(40);}
    if(remaining===0){
      state='race';
      const grade=evaluateLaunch(simState,inputs.gas>.2&&!inputs.brake&&!inputs.handbrake);
@@ -1473,16 +1491,32 @@ function step(dt){
  if(grass&&Math.abs(p.v)>10)simState.shake=Math.max(simState.shake,.16);
  if(grass&&!wasOff&&p.v>8)announce('驶离赛道',.85);wasOff=grass;
  if(pursuit)stepPursuitTarget(rivals[0],pursuit,dt);
- else aiStep(dt);
+ else stepRacePack(rivals,player,dt,difficulty,vehicle.id,w);
  for(const r of rivals)r.brakeTime=r.v<r.previous.v-3*dt?.16:Math.max(0,r.brakeTime-dt);
  const hit=resolveContacts([p,...rivals],stage.sprintFinish.visible);
  if(freeDrive())sampleTelemetry(driveStats,p,dt,inputs,hit);
  if(hit.wall)p.h=damp(p.h,0,12,dt);
- if(!p.contact&&(hit.touched||hit.wall)){
-   p.contact=.8;haptic(35);playImpact(hit.touched);
-   simState.shake=Math.max(simState.shake,hit.touched?.72:.55);
-   fx?.burstSparks(carRoot.position,hit.touched?26:16);
-   announce(hit.touched?'车身接触':'擦碰护栏',.75);
+ // Let a sustained rub sound once. Only a fresh impact should retrigger
+ // a thump, haptics and sparks while the cars are pressed together.
+ if(hit.touched||hit.wall){
+   if(!p.contact){
+     p.contact=.8;
+     const speed=hit.touched?hit.impactSpeed:hit.wallSpeed;
+     const impact=clamp(speed/10+.18*Math.abs(p.v)/65,0,1);
+     haptic(Math.round(12+28*impact));
+     audio.play(hit.touched?'hit':'rail',{group:'drive',level:.10+.66*impact,rate:1.1-impact*.27,
+       pan:hit.touched?hit.impactSide*.72:Math.sign(p.lane)*.83,cooldown:.5});
+     simState.shake=Math.max(simState.shake,.16+impact*.55);
+     fx?.burstSparks(carRoot.position,hit.touched?26:16);
+     announce(hit.touched?'车身接触':'擦碰护栏',.75);
+   }
+   p.contact=Math.max(p.contact,.22);
+ }
+ if(audio.active&&!hit.touched){
+   for(const r of rivals){
+     const cue=passCue(p,r);
+     if(cue)audio.play('pass',{...cue,pan:cue.pan*(lookingBack?-1:1),group:'traffic',offset:.42,cooldown:.65});
+   }
  }
  // Near Miss / Clean Pass detection
  if(!inTestDrive()&&!p.contact&&kphNow>110){
@@ -1616,12 +1650,25 @@ function updateGuidance(){
  }
 }
 
+const driverActions={pass:'超车',draft:'跟车',defend:'防守',finish:'冲线'};
+function rivalBadge(r){
+ if(pursuit)return '追击';
+ const plan=r.racecraft,action=driverActions[plan?.action];
+ return action?((plan.action==='pass'||plan.action==='defend')?(plan.side<0?'←':'→'):'')+action:driverStyle(r.grid).label;
+}
+function opponentList(){
+ if(!rivals.length||pursuit)return '';
+ return '<details class="mixDetails"><summary>对手动态</summary><div class="rows">'+
+   rivals.map(r=>'<div>'+r.name+' · '+driverStyle(r.grid).label+
+     (driverActions[r.racecraft?.action]?' / '+rivalBadge(r):'')+'<b>'+
+     Math.round(r.v*3.6)+' km/h · '+(r.s>=player.s?'前方 ':'后方 ')+Math.abs(r.s-player.s).toFixed(0)+' m</b></div>').join('')+'</div></details>';
+}
 function updateRaceTower(){
  const tower=$('raceTower');
  const show=hasRivals()&&(state==='race'||state==='countdown')&&!touchDevice;
  tower.hidden=!show;
  if(!show)return;
- const field=[{name:'你',s:player.s,finish:player.finish,me:true},...rivals.map(r=>({name:r.name,s:r.s,finish:r.finish,me:false}))]
+ const field=[{name:'你',s:player.s,finish:player.finish,me:true},...rivals.map(r=>({name:r.name,s:r.s,finish:r.finish,me:false,tag:rivalBadge(r)}))]
    .sort((a,b)=>((a.finish??Infinity)-(b.finish??Infinity))||(b.s-a.s));
  const leaderS=field[0].s;
  if(tower.childElementCount!==field.length){
@@ -1629,7 +1676,7 @@ function updateRaceTower(){
    for(let i=0;i<field.length;++i){
      const row=document.createElement('div');
      row.className='towerRow';
-     row.innerHTML='<span class="pos">P'+(i+1)+'</span><span class="drv"></span><span class="gap"></span>';
+     row.innerHTML='<span class="pos">P'+(i+1)+'</span><span class="drv"></span><span class="tactic"></span><span class="gap"></span>';
      tower.append(row);
    }
  }
@@ -1638,7 +1685,9 @@ function updateRaceTower(){
    const gap=i===0?'LEAD':'+'+Math.max(0,Math.round(leaderS-driver.s))+'m';
    row.classList.toggle('me',driver.me);
    if(row.children[1].textContent!==driver.name)row.children[1].textContent=driver.name;
-   if(row.children[2].textContent!==gap)row.children[2].textContent=gap;
+   const tactic=driver.tag??'';
+   if(row.children[2].textContent!==tactic)row.children[2].textContent=tactic;
+   if(row.children[3].textContent!==gap)row.children[3].textContent=gap;
  });
 }
 
@@ -1984,7 +2033,8 @@ window.addEventListener('keydown',e=>{
  }
  const key=keyMap[e.code];if(key&&!$('modal').hidden)return;
  if(key&&['countdown','race'].includes(state)){e.preventDefault();if(!e.repeat){heldKeys.add(e.code);syncKeys();}return;}if(e.repeat)return;
- if(e.code==='KeyQ'){rearView(true);}
+ if(e.code==='KeyM'){toggleSound();}
+ else if(e.code==='KeyQ'){rearView(true);}
  else if(e.code==='KeyR'){changeWing();}
  else if(e.code==='KeyF'&&['garage','race','countdown'].includes(state)){e.preventDefault();openPhoto();}
  else if(e.code==='KeyT'&&['race','countdown'].includes(state)){e.preventDefault();cycleDriveMode();}
@@ -2072,8 +2122,8 @@ gameCanvas.addEventListener('wheel',e=>{
  }
 },{passive:false});
 
-document.addEventListener('visibilitychange',()=>{if(document.hidden){resetKeys();if(state==='race'||state==='countdown')pause();}rafTime=0;});
-window.addEventListener('blur',()=>{resetKeys();if(state==='race'||state==='countdown')pause();});
+document.addEventListener('visibilitychange',()=>{audio.background(document.hidden);if(document.hidden){resetKeys();if(state==='race'||state==='countdown')pause();}rafTime=0;});
+window.addEventListener('blur',()=>{audio.quiet();resetKeys();if(state==='race'||state==='countdown')pause();});
 
 async function boot(){
  renderer=new T.WebGLRenderer({canvas:gameCanvas,antialias:true,powerPreference:'high-performance'});
@@ -2101,13 +2151,14 @@ async function boot(){
  worlds.actors.add(ghostCar);
  demoControls=createTestDriveControls(carRoot);
  demoControls.setVehicle(vehicle.id);
- demoControls.bindPanel($('driveTools'),()=>soundOn);
+ demoControls.bindPanel($('driveTools'),audio);
  model.setVehicle(vehicle.id);model.updateWing(0);applyPaint();applyGraphics();
  stage.garage.add(carRoot);ready=true;$('startBtn').disabled=false;
  updateGarage();showWing();garage();paintDaily();paintCareerBtn();paintProgressionUI();paintDriveMode();paintLineToggle();frame(performance.now());
  if(location.search.includes('qa=1'))window.__qa={
-   state:()=>({state,routeId:onRunway()?'airfield':routeInfo.id,vehicleId:vehicle.id,weatherId,tuneId,boost:boostStatus(),drift:{...driftState},testStats:{...driveStats},s:player.s,lane:player.lane,heading:player.h,speed:player.v,gear:player.gear??1,wing,wingOpen,rank:rank(),total,elapsed,eventType,difficulty,sector,startDistance,gateIndex,rewinds:simState.rewindsLeft,score:skillScore,traceCount:raceTrace.speeds.length,ghostCount:ghostRec?.s.length,kers:simState.kersCharge,gates:[...gates],deadline,runway:onRunway()?{...runwayTrial}:null,radarSpeeds:[...radarSpeeds],splits:[...splits],rivals:rivals.map(r=>({s:r.s,v:r.v,finish:r.finish})),viewMode,lookingBack,brakeNow:approach?.brakeNow}),
+   state:()=>({state,routeId:onRunway()?'airfield':routeInfo.id,vehicleId:vehicle.id,weatherId,tuneId,boost:boostStatus(),drift:{...driftState},testStats:{...driveStats},s:player.s,lane:player.lane,heading:player.h,speed:player.v,gear:player.gear??1,wing,wingOpen,rank:rank(),total,elapsed,eventType,difficulty,sector,startDistance,gateIndex,rewinds:simState.rewindsLeft,score:skillScore,traceCount:raceTrace.speeds.length,ghostCount:ghostRec?.s.length,kers:simState.kersCharge,gates:[...gates],deadline,runway:onRunway()?{...runwayTrial}:null,radarSpeeds:[...radarSpeeds],splits:[...splits],rivals:rivals.map(r=>({s:r.s,v:r.v,lane:r.lane,finish:r.finish,action:r.racecraft?.action,side:r.racecraft?.side})),viewMode,lookingBack,brakeNow:approach?.brakeNow}),
    advance:(seconds)=>{for(let i=0;i<seconds/PHYSICS_DT;i++)step(PHYSICS_DT);updateHUD();},
+   sound:()=>audio.inspect(),
    info:()=>renderer.info.render,render:()=>renderFrame(1/60),
    club:()=>({pursuitLead:pursuit?.lead??null,line:racingLine?{...racingLine,gates:racingLine.gates.map(gate=>({...gate}))}:null})
  };
