@@ -923,6 +923,13 @@ header,.garageFoot{left:var(--edge);right:var(--edge)}
 @media(orientation:landscape) and (max-width:760px){
  .touch-device .racing .audioTools{display:none}
 }
+@media(orientation:landscape) and (max-height:390px){
+ html:not(.touch-device) .racing .telemetry{transform:scale(.68);transform-origin:right bottom;bottom:10px}
+ html:not(.touch-device) .racing #boostControl{bottom:179px;height:38px;min-width:76px}
+}
+@media(orientation:landscape) and (max-width:840px){
+ html:not(.touch-device) .racing .cornerHint{top:72px;font-size:11px;padding:4px 9px}
+}
 </style></head><body><main id="app">
 <canvas id="view" aria-label="三维赛车画面"></canvas>
 <div class="shade" id="shade"></div>

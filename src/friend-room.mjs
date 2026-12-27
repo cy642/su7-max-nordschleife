@@ -38,15 +38,14 @@ export function unpackPose(data,total){
     roll:roll/1000,pitch:pitch/1000,wing:wing/100,brake:!!brake,grid:0,brakeTime:brake};
 }
 
-// A short interpolation buffer hides packet jitter. Coast at most 150 ms on
-// a missing sample. Never invent a finish or keep driving a disconnected car.
-export function poseAt(frames,t,total){
+// Bound prediction when a sample is missing. Never infer a finish from it.
+export function poseAt(frames,t,total,coast=.15){
   if(!frames.length)return null;
   let i=frames.length-1;
   while(i>0&&frames[i].t>t)i--;
   const a=frames[i],b=frames[i+1];
   if(t<=a.t)return {...a};
-  if(!b)return {...a,s:Math.min(total,a.s+a.v*Math.cos(a.h)*Math.min(t-a.t,.15))};
+  if(!b)return {...a,s:Math.min(total,a.s+a.v*Math.cos(a.h)*Math.min(t-a.t,coast))};
   const f=(t-a.t)/(b.t-a.t),pose={...a};
   for(const k of ['s','lane','v','h','steer','pitch','roll','wing'])pose[k]+=f*(b[k]-a[k]);
   return pose;
@@ -278,11 +277,14 @@ export class FriendRoom {
   seconds(){return (this.now()-this.start)/1000-3;}
   sample(t){
     const displayTime=Math.max(0,t-.085);
-    const pose=poseAt(this.frames,displayTime,this.total);
+    // Allow for one-way transit and a frame of jitter on slower links.
+    // This affects the rendered car only. Scoring uses actual crossing times.
+    const coast=Math.max(.15,Math.min(.45,(this.rtt||0)/2000+.09));
+    const pose=poseAt(this.frames,displayTime,this.total,coast);
     if(!pose)return null;
     // Smooth steering and suspension without showing a side-by-side car
     // several metres behind at high speed. Keep the same prediction limit.
-    const advance=Math.max(0,Math.min(t,this.frames.at(-1).t+.15)-displayTime);
+    const advance=Math.max(0,Math.min(t,this.frames.at(-1).t+coast)-displayTime);
     pose.s=Math.min(this.total,pose.s+pose.v*Math.cos(pose.h)*advance);
     return pose;
   }

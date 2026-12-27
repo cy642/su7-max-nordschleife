@@ -258,6 +258,18 @@ test('pose delivery skips congested, out-of-order, impossible and future frames'
   assert.equal(host.otherFinish, null);
 });
 
+test('remote rendering accounts for a long round trip without unbounded prediction', t => {
+  const {host,start} = pair(t);
+  start();
+  host.frames = [{...car,t:5,s:200,v:40}];
+  host.rtt = 600;
+  assert.ok(Math.abs(host.sample(5.3).s - 212) < .001);
+  host.rtt = 2000;
+  assert.ok(Math.abs(host.sample(10).s - 218) < .001);
+  assert.equal(host.frames[0].s, 200);
+  assert.equal(host.otherFinish, null);
+});
+
 test('a mismatched result cannot replace a recorded finish, even on the same round', t => {
   const {host,guest,advance,drive} = pair(t);
   host.ready();
