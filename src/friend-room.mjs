@@ -1,0 +1,329 @@
+import {ROUTES} from './routes.mjs';
+import {VEHICLES} from './vehicles.mjs';
+import {WEATHERS} from './weather.mjs';
+
+const alphabet='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const channel='nordrun-duel-1';
+const finite=(v,min,max)=>Number.isFinite(v)&&v>=min&&v<=max;
+export function roomCode(){
+  return Array.from(crypto.getRandomValues(new Uint8Array(8)),x=>alphabet[x%32]).join('');
+}
+export function parseRoom(text){
+  const code=String(text).trim().split('#room=').pop().toUpperCase().replace(/[\s-]/g,'');
+  return code.length===8&&[...code].every(x=>alphabet.includes(x))?code:'';
+}
+export function readSetup(data){
+  if(!data||typeof data!=='object')return null;
+  const {route,vehicle,weather,mode}=data;
+  if(![route,vehicle,weather,mode].every(x=>typeof x==='string')||
+    !Object.hasOwn(ROUTES,route)||!Object.hasOwn(VEHICLES,vehicle)||!Object.hasOwn(WEATHERS,weather)||
+    !['sprint','full'].includes(mode))return null;
+  return {route,vehicle,weather,mode};
+}
+export function gridLane(host,round){
+  return host===(round%2===1)?-2.2:2.2;
+}
+export function packPose(p,t,wing,brake){
+  return [Math.round(t*1000),Math.round(p.s*100),Math.round(p.lane*100),Math.round(p.v*100),
+    Math.round(p.h*1000),Math.round(p.steer*100),Math.round(p.roll*1000),Math.round(p.pitch*1000),
+    Math.round(wing*100),Number(!!brake)];
+}
+export function unpackPose(data,total){
+  if(!Array.isArray(data)||data.length!==10||!data.every(Number.isSafeInteger))return null;
+  const [ms,s,x,v,h,steer,roll,pitch,wing,brake]=data;
+  if(!finite(ms,0,86400000)||!finite(s,-total*100,total*100+150)||Math.abs(x)>950||
+    !finite(v,-850,13000)||Math.abs(h)>800||Math.abs(steer)>100||Math.abs(roll)>200||
+    Math.abs(pitch)>200||!finite(wing,0,100)||!finite(brake,0,1))return null;
+  return {t:ms/1000,s:s/100,lane:x/100,v:v/100,h:h/1000,steer:steer/100,
+    roll:roll/1000,pitch:pitch/1000,wing:wing/100,brake:!!brake,grid:0,brakeTime:brake};
+}
+
+// A short interpolation buffer hides packet jitter. Coast at most 150 ms on
+// a missing sample. Never invent a finish or keep driving a disconnected car.
+export function poseAt(frames,t,total){
+  if(!frames.length)return null;
+  let i=frames.length-1;
+  while(i>0&&frames[i].t>t)i--;
+  const a=frames[i],b=frames[i+1];
+  if(t<=a.t)return {...a};
+  if(!b)return {...a,s:Math.min(total,a.s+a.v*Math.cos(a.h)*Math.min(t-a.t,.15))};
+  const f=(t-a.t)/(b.t-a.t),pose={...a};
+  for(const k of ['s','lane','v','h','steer','pitch','roll','wing'])pose[k]+=f*(b[k]-a[k]);
+  return pose;
+}
+
+// Compare both stations at the same race time. Subtracting a delayed
+// packet from the live position would tell both drivers they were leading.
+export function raceGap(local,remote){
+  const a=local.at(-1),b=remote.at(-1);
+  if(!a||!b||Math.abs(a.t-b.t)>1)return null;
+  if(a.t===b.t)return a.s-b.s;
+  const newer=a.t>b.t?local:remote,older=a.t>b.t?b:a;
+  let i=newer.length-1;
+  while(i>0&&newer[i].t>older.t)i--;
+  const left=newer[i],right=newer[i+1];
+  if(left.t>older.t)return null;
+  const match=left.s+(right.s-left.s)*(older.t-left.t)/(right.t-left.t);
+  return (a.t>b.t?1:-1)*(match-older.s);
+}
+
+const connectError='连接超时。确认房间码和两端版本，或换用同一个 Wi-Fi 再试。';
+const dropped='与好友的连接已断开，本局不计成绩。';
+export class FriendRoom {
+  constructor({Peer,config,host,code,setup,change,prepare,now=()=>performance.now()}){
+    this.host=host;
+    this.code=host?roomCode():parseRoom(code);
+    this.setup=host?readSetup(setup):null;
+    this.change=change;
+    this.prepare=prepare;
+    this.now=now;
+    this.Peer=Peer;this.config=config;
+    this.phase='connecting';
+    this.round=0;
+    this.frames=[];
+    this.mine=this.theirs=false;
+    this.rtt=null;
+    this.pings=[];
+    this.closed=false;
+    this.localFinish=this.otherFinish=null;
+  }
+  open(){
+    if(!this.code||this.host&&!this.setup)return this.fail('房间设置无效。');
+    this.until=this.now()+18000;
+    this.timer=setInterval(()=>this.tick(),700);
+    try{
+      // Explicit IDs avoid the cloud ID lookup over HTTP on Android.
+      const id=this.host?'room-'+this.code:'player-'+roomCode()+roomCode();
+      const options={secure:true,debug:0};
+      if(this.config)options.config=this.config;
+      const peer=this.peer=new this.Peer(channel+'-'+id,options);
+      peer.on('open',()=>{
+        if(this.closed)return;
+        if(this.host){
+          this.phase='waiting';this.until=Infinity;this.change();
+        }else{
+          this.attach(peer.connect(channel+'-room-'+this.code,{label:channel,serialization:'json',reliable:true}));
+        }
+      });
+      peer.on('connection',conn=>{
+        if(!this.host||this.closed||conn.label!==channel||conn.serialization!=='json'){
+          conn.close();return;
+        }
+        if(this.conn){
+          conn.on('error',()=>{});
+          conn.on('open',()=>{conn.send({kind:'full'});setTimeout(()=>conn.close(),500);});
+          return;
+        }
+        this.attach(conn);
+      });
+      peer.on('call',call=>call.close());
+      peer.on('error',error=>{
+        // A working direct channel is independent of the signalling socket.
+        if(this.closed||this.conn?.open)return;
+        const messages={
+          'peer-unavailable':'找不到房间，请核对房间码，并确认房主仍在等待。',
+          'unavailable-id':'房间码已被占用，请重新建房。',
+          'browser-incompatible':'此浏览器不支持实时联机，请用新版浏览器打开。',
+          'network':'无法连接匹配服务，请检查网络后重试。'
+        };
+        this.fail(messages[error.type]||connectError);
+      });
+      peer.on('disconnected',()=>{if(!this.conn?.open)this.fail(connectError);});
+    }catch{this.fail('此设备无法建立联机连接，请换用新版浏览器。');}
+  }
+  attach(conn){
+    if(!conn)return this.fail(connectError);
+    this.conn=conn;
+    this.until=this.now()+20000;
+    conn.on('open',()=>{
+      if(this.closed)return;
+      this.lastHeard=this.now();
+      if(this.host)this.send('offer',{setup:this.setup});
+      this.ping();
+    });
+    conn.on('data',packet=>this.receive(packet));
+    conn.on('close',()=>this.fail(this.phase==='connecting'?connectError:dropped));
+    conn.on('error',()=>this.fail(dropped));
+  }
+  send(kind,fields={}){
+    if(this.closed)return false;
+    if(!this.conn?.open){this.fail(dropped);return false;}
+    try{this.conn.send({kind,round:this.round,...fields});return true;}
+    catch{this.fail(dropped);return false;}
+  }
+  ping(){
+    const sent=this.now();
+    this.pings.push(sent);if(this.pings.length>6)this.pings.shift();
+    this.send('ping',{sent});
+  }
+  tick(){
+    if(this.closed)return;
+    const now=this.now();
+    if(now>this.until)return this.fail(this.phase==='loading'?'赛道加载超时，请重新建房。':connectError);
+    if(!this.conn?.open)return;
+    if(now-this.lastHeard>(this.phase==='loading'?35000:14000))return this.fail(dropped);
+    this.ping();
+    if(this.phase==='racing'&&this.host&&this.deadline&&now>=this.deadline)this.settle();
+  }
+  receive(m){
+    if(this.closed||!m||typeof m!=='object')return;
+    const now=this.now();
+    this.lastHeard=now;
+    if(m.kind==='leave')return this.fail('好友已离开房间。');
+    if(!this.host&&this.phase==='connecting'&&m.kind==='full')return this.fail('这个房间已经满员，请另建房间。');
+    if(m.kind==='ping'&&Number.isFinite(m.sent)){
+      this.send('pong',{sent:m.sent,at:now});return;
+    }
+    if(m.kind==='pong'&&this.pings.includes(m.sent)&&Number.isFinite(m.at)){
+      const rtt=now-m.sent;
+      if(!finite(rtt,0,10000))return;
+      if(!this.best||rtt<this.best.rtt||now-this.best.at>15000){
+        this.best={rtt,offset:m.at-(m.sent+now)/2,at:now};
+      }
+      this.rtt=Math.round(rtt);
+      this.maybeGo();
+      return;
+    }
+    if(!this.host&&m.kind==='offer'&&this.phase==='connecting'){
+      this.setup=readSetup(m.setup);
+      if(!this.setup)return this.fail('赛道或车型不兼容，请更新后再试。');
+      if(!this.send('hello'))return;
+      this.phase='lobby';this.until=Infinity;this.change();return;
+    }
+    if(this.host&&m.kind==='hello'&&this.phase==='waiting'){
+      this.phase='lobby';this.until=Infinity;this.change();return;
+    }
+    if(m.round!==this.round)return;
+    if(m.kind==='ready'&&['lobby','result'].includes(this.phase)){
+      this.theirs=true;this.change();this.maybeLoad();return;
+    }
+    if(m.kind==='load'&&!this.host&&this.theirs&&this.mine&&['lobby','result'].includes(this.phase)){
+      this.load();return;
+    }
+    if(m.kind==='loaded'&&this.host&&this.phase==='loading'&&!this.otherLoaded){
+      this.otherLoaded=true;this.syncGrid();return;
+    }
+    if(m.kind==='go'&&!this.host&&this.localLoaded&&this.phase==='loading'&&finite(m.at,now-500,now+6000)){
+      this.go(m.at);return;
+    }
+    if(this.phase!=='racing')return;
+    if(m.kind==='pose'&&this.otherFinish==null){
+      const p=unpackPose(m.p,this.total),prev=this.frames.at(-1);
+      if(!p||p.t<=prev.t||p.t>this.seconds()+1||Math.abs(p.s-prev.s)>135*(p.t-prev.t)+7)return;
+      this.frames.push(p);
+      if(this.frames.length>20)this.frames.shift();
+    }
+    if(m.kind==='finish'&&this.otherFinish==null&&this.validTime(m.time)){
+      this.otherFinish=m.time;
+      this.checkFinish();
+    }
+    if(m.kind==='result'&&!this.host){
+      if(m.host!==this.otherFinish||m.guest===undefined)return;
+      // Allow for the last finish packet crossing a timeout notification.
+      if((m.host===null||m.guest===null)&&(!this.deadline||this.seconds()<(m.host??m.guest)+29))return;
+      if(m.host!=null&&!this.validTime(m.host)||m.guest!=null&&m.guest!==this.localFinish)return;
+      if(m.host==null&&m.guest==null)return;
+      this.localFinish=m.guest;this.otherFinish=m.host;
+      this.result();
+    }
+  }
+  ready(){
+    if(this.closed||this.mine||!['lobby','result'].includes(this.phase))return;
+    this.mine=true;
+    if(this.send('ready')){this.change();this.maybeLoad();}
+  }
+  maybeLoad(){
+    if(!this.host||!this.mine||!this.theirs||this.closed||!['lobby','result'].includes(this.phase))return;
+    if(this.send('load'))this.load();
+  }
+  load(){
+    this.round++;
+    this.phase='loading';this.until=this.now()+35000;
+    this.localLoaded=this.otherLoaded=false;this.deadline=0;
+    this.localFinish=this.otherFinish=null;
+    this.best=null;this.pings=[];
+    const route=ROUTES[this.setup.route];
+    this.total=this.setup.mode==='full'?route.length:route.sprint;
+    this.frames=[unpackPose([0,0,Math.round(gridLane(!this.host,this.round)*100),0,0,0,0,0,0,0],this.total)];
+    this.history=[{t:0,s:0}];
+    this.nextSend=0;
+    const failed=error=>{console.error(error);this.fail('赛道加载失败，请回车库重新尝试。');};
+    try{
+      const firstFrame=this.prepare(this.setup);
+      this.change();
+      if(firstFrame?.then)firstFrame.then(()=>this.gridReady(),failed);
+      else this.gridReady();
+    }catch(error){failed(error);}
+  }
+  gridReady(){
+    if(this.closed||this.phase!=='loading')return;
+    this.localLoaded=true;
+    if(this.host)this.syncGrid();
+    else this.send('loaded');
+  }
+  syncGrid(){
+    if(!this.localLoaded||!this.otherLoaded)return;
+    // Only packets sent after both first frames may set the countdown clock.
+    this.pings=[];this.best=null;this.ping();
+  }
+  maybeGo(){
+    if(!this.host||this.phase!=='loading'||!this.localLoaded||!this.otherLoaded||!this.best)return;
+    const at=this.now()+Math.min(3200,650+2*this.best.rtt);
+    if(this.send('go',{at:at+this.best.offset}))this.go(at);
+  }
+  go(start){
+    this.start=start;this.phase='racing';this.until=Infinity;
+    this.change();
+  }
+  seconds(){return (this.now()-this.start)/1000-3;}
+  sample(t){
+    const displayTime=Math.max(0,t-.085);
+    const pose=poseAt(this.frames,displayTime,this.total);
+    if(!pose)return null;
+    // Smooth steering and suspension without showing a side-by-side car
+    // several metres behind at high speed. Keep the same prediction limit.
+    const advance=Math.max(0,Math.min(t,this.frames.at(-1).t+.15)-displayTime);
+    pose.s=Math.min(this.total,pose.s+pose.v*Math.cos(pose.h)*advance);
+    return pose;
+  }
+  position(p,t,wing,brake){
+    if(this.phase!=='racing'||this.localFinish!=null||t<this.nextSend)return;
+    if(t>this.history.at(-1).t)this.history.push({t,s:p.s});
+    if(this.history.length>24)this.history.shift();
+    this.nextSend=t+.05;
+    if(this.conn?.dataChannel?.bufferedAmount>8192||this.conn?.bufferSize>0)return;
+    this.send('pose',{p:packPose(p,t,wing,brake)});
+  }
+  validTime(t){
+    return finite(t,this.total/130,this.seconds()+1);
+  }
+  finish(t){
+    if(this.phase!=='racing'||this.localFinish!=null)return;
+    this.localFinish=t;
+    if(this.send('finish',{time:t}))this.checkFinish();
+  }
+  checkFinish(){
+    if(this.host&&this.localFinish!=null&&this.otherFinish!=null)return this.settle();
+    if(!this.deadline)this.deadline=this.now()+30000;
+    this.change();
+  }
+  settle(){
+    if(this.send('result',{host:this.localFinish,guest:this.otherFinish}))this.result();
+  }
+  result(){
+    this.phase='result';this.mine=this.theirs=false;this.change();
+  }
+  fail(reason){
+    if(this.closed)return;
+    this.error=reason;this.endedAfterResult=this.phase==='result';this.close(false);
+    this.phase='error';this.change();
+  }
+  close(notify=true){
+    if(this.closed)return;
+    if(notify&&this.conn?.open&&!this.send('leave'))return;
+    this.closed=true;clearInterval(this.timer);
+    const release=()=>this.peer?.destroy();
+    if(notify&&this.conn?.open)setTimeout(release,100);
+    else release();
+  }
+}

@@ -418,7 +418,8 @@ export function createVisionGT(){
     }
     patch(hub,carbon,24,8,(s,u)=>[side*(.138+.016*Math.sin(Math.PI*u)),.002+.020*Math.cos(u*Math.PI)*(Math.sin(Math.PI*s)**.55),mix(-.325,.325,s)]);
     batch(hub);
-    wheels.push({hub,front:z>0});
+    // Only the tyre spins. The transverse carbon fairing stays level.
+    wheels.push({hub,front:z>0,spin:hub.children.find(part=>part.material===rubber)});
   }
   const contact=document.createElement('canvas');contact.width=contact.height=96;
   const gc=contact.getContext('2d'),grad=gc.createRadialGradient(48,48,4,48,48,48);
@@ -436,6 +437,7 @@ export function createVisionGT(){
   }
   drive(0,0,false,0);
   return {object,drive,paints:[paint],cockpitEye:()=>seatEye,hoodEye:()=>hoodEye,rearEye:()=>rearEye,
+    exterior:{body:coach,tail:red,wheelPivots:wheels,omit:[cabin,liner],show:[glassParts,throughGlass]},
     cockpit(enabled){
       glassParts.visible=!enabled;liner.visible=enabled;
       cabin.visible=enabled;throughGlass.visible=!enabled;

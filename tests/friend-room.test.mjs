@@ -1,0 +1,444 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
+import {FriendRoom, gridLane, packPose, parseRoom, poseAt, raceGap, readSetup, roomCode, unpackPose} from '../src/friend-room.mjs';
+import {ROUTES} from '../src/routes.mjs';
+
+const setup = {route:'nord', vehicle:'max', mode:'sprint', weather:'rain'};
+const car = {s:10, lane:1.25, v:20, h:0, steer:.15, roll:-.012, pitch:.021};
+
+test('room codes round trip as typed codes and invitation links', () => {
+  const code = roomCode();
+  assert.match(code, /^[A-HJ-NP-Z2-9]{8}$/);
+  assert.equal(parseRoom(code), code);
+  assert.equal(parseRoom('  abcd- ef23 '), 'ABCDEF23');
+  assert.equal(parseRoom('https://example.test/game/?v=3.3#room=abcd-ef23'), 'ABCDEF23');
+  for (const value of [null, '', 'ABCDEF2', 'ABCDEFG23', 'ABCDEFIO', 'ABCDEF01', 'ABCDEF2!']) {
+    assert.equal(parseRoom(value), '');
+  }
+});
+
+test('peer setup accepts only known settings, dropping unrelated fields', () => {
+  assert.deepEqual(readSetup({...setup, credits:9000}), setup);
+  for (const override of [{route:'__proto__'}, {vehicle:'constructor'}, {mode:'solo'},
+    {weather:'unknown'}, {route:['nord']}, {mode:null}]) {
+    assert.equal(readSetup({...setup, ...override}), null);
+  }
+});
+
+test('pose encoding preserves units and rejects malformed or out-of-range frames', () => {
+  const p = packPose(car, .625, .72, true);
+  assert.deepEqual(p, [625, 1000, 125, 2000, 0, 15, -12, 21, 72, 1]);
+  const decoded = unpackPose(p, 100);
+  for (const [key,value] of Object.entries({...car,t:.625,wing:.72,brake:true})) {
+    assert.equal(decoded[key], value);
+  }
+  for (const bad of [null, {}, p.slice(1), [...p,0], p.with(1,NaN), p.with(3,'300'), p.with(4,.5)]) {
+    assert.equal(unpackPose(bad, 100), null);
+  }
+  [-1,11000,-1000,14000,801,101,-201,201,101,2].forEach((value,i) => {
+    assert.equal(unpackPose(p.with(i,value), 100), null, 'out of range field '+i);
+  });
+});
+
+test('interpolation holds discrete inputs and bounds extrapolation by time and finish', () => {
+  const a = unpackPose(packPose(car, 1, 0, false), 100);
+  const b = {...a, t:2, s:30, lane:-car.lane, wing:1, brake:true};
+  assert.equal(poseAt([], 0, 100), null);
+  assert.deepEqual(poseAt([a,b], .5, 100), a);
+  const mid = poseAt([a,b], 1.5, 100);
+  assert.equal(mid.s, 20);
+  assert.equal(mid.lane, 0);
+  assert.equal(mid.wing, .5);
+  assert.equal(mid.brake, false);
+  assert.equal(poseAt([a,b], 2, 100).brake, true);
+  assert.equal(poseAt([a,b], 5, 100).s, 33);
+  assert.equal(poseAt([a,b], 5, 31).s, 31);
+  assert.equal(b.s, 30);
+});
+
+test('a delayed opponent cannot make both drivers appear to be leading', () => {
+  const records = (t,speed) => Array.from({length:21},(_,i)=>{
+    const time=t-(20-i)*.05;
+    return {t:time,s:time*speed};
+  });
+  const local=records(5,40),delayed=records(4.67,40);
+  assert.ok(Math.abs(raceGap(local,delayed))<.001);
+  assert.ok(Math.abs(raceGap(delayed,local))<.001);
+  const faster=records(5,45);
+  assert.ok(Math.abs(raceGap(faster,delayed)-4.67*5)<.001);
+  assert.equal(raceGap(faster,delayed),-raceGap(delayed,faster));
+  assert.equal(raceGap(local,records(3,40)),null);
+  assert.equal(raceGap(local,[]),null);
+});
+
+// Two JSON endpoints with independent clock origins and 20 ms of one-way latency.
+function pair(t, settings = setup) {
+  let now = 1000;
+  const queue = [];
+  const prepared = [];
+  function advance(ms) {
+    const end = now + ms;
+    while (queue.length && queue[0].at <= end) {
+      const {at, deliver} = queue.shift();
+      now = at;
+      deliver();
+    }
+    now = end;
+  }
+  function link(target, options) {
+    return Object.assign(new EventEmitter(), options, {
+      open:true,
+      send(packet) {
+        const data = JSON.stringify(packet);
+        queue.push({at:now+20, deliver:()=>target.conn.emit('data', JSON.parse(data))});
+      }
+    });
+  }
+  class Peer extends EventEmitter {
+    constructor(id) { super(); this.id = id; }
+    connect(id, options) {
+      assert.equal(id, host.peer.id);
+      host.peer.emit('connection', link(guest, options));
+      return link(host, options);
+    }
+    destroy() { this.removeAllListeners(); }
+  }
+  const callbacks = {Peer, change(){}, prepare:s=>prepared.push(s)};
+  const host = new FriendRoom({...callbacks, host:true, setup:settings, now:()=>now});
+  const guest = new FriendRoom({...callbacks, host:false, code:host.code, now:()=>now+90000});
+  t.after(()=>{ host.close(false); guest.close(false); });
+  host.open();
+  host.peer.emit('open');
+  assert.equal(host.phase, 'waiting');
+  guest.open();
+  guest.peer.emit('open');
+  host.conn.emit('open');
+  guest.conn.emit('open');
+  advance(100);
+  assert.equal(host.phase, 'lobby');
+  assert.equal(guest.phase, 'lobby');
+  assert.deepEqual(guest.setup, settings);
+
+  function start() {
+    const phase = host.phase;
+    guest.ready();
+    guest.ready();
+    advance(100);
+    assert.equal(host.phase, phase);
+    assert.ok(host.theirs && !host.mine);
+    host.ready();
+    advance(100);
+    assert.equal(host.phase, 'racing');
+    assert.equal(guest.phase, 'racing');
+    assert.equal(prepared.length, 2*host.round);
+    assert.equal(host.seconds(), guest.seconds());
+    assert.ok(host.seconds() < -3);
+    advance(host.start + 3000 - now);
+    assert.equal(host.seconds(), 0);
+    assert.equal(guest.seconds(), 0);
+  }
+  function drive(seconds) {
+    for (let i=0; i<seconds; i++) {
+      advance(1000);
+      guest.tick();
+      host.tick();
+    }
+  }
+  return {host,guest,advance,start,drive};
+}
+
+test('an extra guest cannot displace a connected driver', t => {
+  const {host,guest,start} = pair(t);
+  const occupant = host.conn;
+  let notice;
+  const extra = Object.assign(new EventEmitter(), {
+    label:occupant.label, serialization:occupant.serialization,
+    close(){}, send(data){notice=data.kind;}
+  });
+  host.peer.emit('connection',extra);
+  extra.emit('open');
+  assert.equal(notice,'full');
+  assert.equal(host.conn,occupant);
+  start();
+  assert.equal(guest.phase,'racing');
+});
+
+test('invalid invitations fail locally before contacting the matching service', () => {
+  let attempts = 0;
+  const Peer = class { constructor(){ attempts++; } };
+  const room = new FriendRoom({Peer,host:false,code:'O0I1',change(){}});
+  room.open();
+  assert.equal(room.phase,'error');
+  assert.ok(room.closed);
+  assert.equal(attempts,0);
+});
+
+test('a player can cancel before the matching service is ready', () => {
+  let closed = false;
+  const Peer = class extends EventEmitter {
+    destroy(){ closed = true; }
+    connect(){ assert.fail('late connection'); }
+  };
+  const room = new FriendRoom({Peer,host:false,code:'ABCDEF23',change(){}});
+  room.open();
+  room.close();
+  room.peer.emit('open');
+  assert.ok(room.closed && closed);
+});
+
+test('both players start together, see mirrored times, then swap lanes on rematch', t => {
+  const {host,guest,advance,start,drive} = pair(t);
+  assert.equal(host.rtt, 40);
+  guest.receive({kind:'load',round:0});
+  assert.equal(guest.phase, 'lobby');
+  start();
+  assert.equal(host.total, ROUTES.nord.sprint);
+  assert.equal(host.sample(0).lane, gridLane(false,1));
+  assert.equal(guest.sample(0).lane, gridLane(true,1));
+  assert.equal(host.sample(0).lane, -guest.sample(0).lane);
+  drive(60);
+  guest.finish(60);
+  guest.finish(61);
+  advance(2000);
+  assert.equal(host.phase, 'racing');
+  assert.equal(host.otherFinish, 60);
+  host.finish(62);
+  advance(100);
+  for (const room of [host,guest]) {
+    assert.equal(room.phase, 'result');
+    assert.ok(!room.mine && !room.theirs);
+  }
+  assert.deepEqual([guest.localFinish,guest.otherFinish], [60,62]);
+  assert.deepEqual([host.localFinish,host.otherFinish], [62,60]);
+  start();
+  assert.equal(host.round, 2);
+  assert.equal(guest.round, 2);
+  assert.equal(host.sample(0).lane, gridLane(true,1));
+  assert.equal(guest.sample(0).lane, gridLane(false,1));
+  drive(62);
+  guest.receive({kind:'result',round:1,host:62,guest:null});
+  host.receive({kind:'finish',round:1,time:60});
+  guest.receive({kind:'result',round:2,host:62,guest:null});
+  for (const room of [host,guest]) {
+    assert.equal(room.phase, 'racing');
+    assert.equal(room.otherFinish, null);
+    assert.equal(room.localFinish, null);
+  }
+});
+
+test('pose delivery skips congested, out-of-order, impossible and future frames', t => {
+  const {host,guest,advance,start} = pair(t);
+  start();
+  advance(500);
+  guest.position(car, .5, .25, false);
+  guest.position({...car,s:11}, .51, .25, true);
+  advance(100);
+  guest.conn.bufferSize = 1;
+  guest.position({...car,s:12}, .6, .25, true);
+  advance(100);
+  guest.conn.bufferSize = 0;
+  guest.conn.dataChannel = {bufferedAmount: 16000};
+  guest.position({...car,s:14}, .7, .25, true);
+  advance(100);
+  assert.equal(host.frames.length, 2);
+  for (const p of [null, packPose(car,.4,0,false), packPose({...car,s:500},.6,0,false),
+    packPose(car,4,0,false)]) {
+    host.receive({kind:'pose',round:1,p});
+  }
+  assert.equal(host.frames.length, 2);
+  assert.ok(Math.abs(host.sample(.585).s - 11.7) < .001);
+  assert.equal(host.sample(1).s, 13);
+  guest.conn.dataChannel.bufferedAmount = 0;
+  guest.position({...car,s:16}, .8, .25, true);
+  advance(100);
+  assert.ok(Math.abs(host.sample(.735).s - 14.7) < .001);
+  assert.equal(host.sample(.9).brake, true);
+  for (const time of [-1, 0, 2, 50, '60', NaN]) host.receive({kind:'finish',round:1,time});
+  assert.equal(host.otherFinish, null);
+});
+
+test('a mismatched result cannot replace a recorded finish, even on the same round', t => {
+  const {host,guest,advance,drive} = pair(t);
+  host.ready();
+  advance(100);
+  assert.equal(guest.theirs, true);
+  guest.ready();
+  advance(200);
+  assert.equal(host.phase, 'racing');
+  advance(host.start + 3000 - host.now());
+  drive(56);
+  host.finish(56);
+  advance(100);
+  assert.equal(guest.otherFinish, 56);
+  guest.receive({kind:'result',round:1,host:54,guest:null});
+  guest.receive({kind:'result',round:1,host:56,guest:55});
+  guest.receive({kind:'result',round:1,host:56});
+  guest.receive({kind:'result',round:1,host:56,guest:null});
+  assert.equal(guest.phase, 'racing');
+  drive(3);
+  guest.finish(59.1);
+  advance(100);
+  assert.equal(host.phase, 'result');
+  assert.equal(guest.phase, 'result');
+  guest.conn.emit('close');
+  assert.ok(guest.endedAfterResult);
+  assert.deepEqual([guest.localFinish,guest.otherFinish], [59.1,56]);
+});
+
+for (const kind of ['load','go','result']) {
+  test('a failed '+kind+' send keeps the room closed in the error state', t => {
+    const {host,guest,advance,start,drive} = pair(t);
+    const send = host.conn.send;
+    host.conn.send = packet => {
+      if (packet.kind === kind) throw new Error('channel unavailable');
+      send(packet);
+    };
+    if (kind === 'result') {
+      start();
+      drive(60);
+      guest.finish(60);
+      advance(200);
+      host.finish(60.2);
+    } else {
+      guest.ready();
+      advance(100);
+      host.ready();
+    }
+    advance(200);
+    assert.ok(host.closed);
+    assert.equal(host.phase, 'error');
+  });
+}
+
+for (const remaining of [30, 10]) {
+  test('both devices agree on a finish sent '+remaining+' ms before timeout', t => {
+    const {host,guest,advance,start,drive} = pair(t);
+    start();
+    drive(60);
+    host.finish(60);
+    drive(29);
+    advance(1000 - remaining);
+    const time = guest.seconds();
+    guest.finish(time);
+    advance(remaining);
+    host.tick();
+    advance(100);
+    assert.equal(host.phase, 'result');
+    assert.equal(guest.phase, 'result');
+    assert.equal(guest.otherFinish, 60);
+    // At 10 ms remaining, the host has already settled by the time the finish arrives.
+    const expected = remaining > 20 ? time : null;
+    assert.equal(host.otherFinish, expected);
+    assert.equal(guest.localFinish, expected);
+  });
+}
+
+for (const slow of ['host','guest']) {
+  test('waits for the first rendered frame of the '+slow+' before setting the start time', async t => {
+    const pairState = pair(t);
+    const {host,guest,advance} = pairState;
+    let render;
+    pairState[slow].prepare = () => new Promise(done => { render = done; });
+    host.ready();
+    guest.ready();
+    advance(5000);
+    host.tick();
+    guest.tick();
+    advance(100);
+    assert.equal(host.phase, 'loading');
+    assert.equal(guest.phase, 'loading');
+    render();
+    await Promise.resolve();
+    advance(200);
+    assert.equal(host.phase, 'racing');
+    assert.equal(guest.phase, 'racing');
+    assert.equal(host.seconds(), guest.seconds());
+    assert.ok(host.seconds() < -3);
+  });
+}
+
+test('leaving while the track loads never starts a late countdown', async t => {
+  const {host,guest,advance} = pair(t);
+  let render;
+  host.prepare = () => new Promise(done => { render = done; });
+  host.ready();
+  guest.ready();
+  advance(100);
+  host.close();
+  render();
+  await Promise.resolve();
+  advance(100);
+  assert.ok(host.closed);
+  assert.equal(host.start, undefined);
+  assert.equal(guest.phase, 'error');
+});
+
+test('loading times out if the second device never confirms the track is ready', t => {
+  const {host,guest,advance} = pair(t);
+  host.ready();
+  advance(100);
+  const send = guest.conn.send;
+  guest.conn.send = packet => { if (packet.kind !== 'loaded') send(packet); };
+  guest.ready();
+  advance(200);
+  assert.equal(host.phase, 'loading');
+  assert.equal(guest.phase, 'loading');
+  advance(36000);
+  host.tick();
+  assert.equal(host.phase, 'error');
+  assert.ok(host.closed);
+});
+
+test('full race settles unfinished player after the grace period while connected', t => {
+  const {host,guest,advance,start,drive} = pair(t, {...setup,mode:'full'});
+  start();
+  assert.equal(guest.total, ROUTES.nord.length);
+  drive(300);
+  guest.finish(300);
+  advance(20);
+  drive(29);
+  assert.equal(guest.phase, 'racing');
+  assert.equal(host.phase, 'racing');
+  drive(1);
+  advance(100);
+  assert.equal(host.phase, 'result');
+  assert.equal(guest.phase, 'result');
+  assert.deepEqual([host.localFinish,host.otherFinish], [null,300]);
+  assert.deepEqual([guest.localFinish,guest.otherFinish], [300,null]);
+});
+
+test('a delayed finish packet cannot keep the guest racing after the host timeout', t => {
+  const {host,guest,start,advance,drive} = pair(t);
+  start();
+  drive(60);
+  const send = host.conn.send;
+  let delayed;
+  host.conn.send = packet => {
+    if (packet.kind === 'finish') delayed = packet;
+    else send(packet);
+  };
+  host.finish(60);
+  advance(2000);
+  send(delayed);
+  drive(28);
+  advance(100);
+  assert.equal(host.phase, 'result');
+  assert.equal(guest.phase, 'result');
+  assert.equal(guest.otherFinish, 60);
+  assert.equal(guest.localFinish, null);
+});
+
+test('an unresponsive peer stops a race without awarding a finish', t => {
+  const {host,guest,advance,start} = pair(t);
+  start();
+  advance(15000);
+  host.tick();
+  guest.conn.emit('close');
+  for (const room of [host,guest]) {
+    assert.ok(room.closed);
+    assert.equal(room.phase, 'error');
+    assert.equal(room.localFinish, null);
+    assert.equal(room.otherFinish, null);
+  }
+});

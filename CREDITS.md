@@ -9,3 +9,4 @@
 - 针叶树使用 rubberduck 的 [High-res tree textures](https://opengameart.org/content/high-res-tree-textures)，以 CC0 发布。游戏从图集中提取树种并烘焙树影。
 - 渲染引擎为 [Three.js](https://threejs.org/)，遵循 MIT 许可，版权声明随游戏嵌入。
 - 电驱、行车气流、雨声、碎石、轮胎打滑、鸣笛、启动信号、操作确认、Boost、超车、碰撞、护栏刮擦、观众欢呼共 13 个音效由 OpenAI Sound 为本游戏生成。经剪辑、均衡、动态处理和压缩后保存在 `src/audio/` 内。电驱声为游戏设计，未使用实车录音。回溯声由 Boost 音效倒放而成。
+- 好友赛使用 [PeerJS](https://peerjs.com/) 和 WebRTC。PeerJS 与依赖的许可声明随游戏嵌入。联网时使用 PeerServer Cloud 匹配房间，并在默认网络配置之外加入 [Cloudflare STUN](https://developers.cloudflare.com/realtime/turn/faq/) 帮助双方建立连接。
