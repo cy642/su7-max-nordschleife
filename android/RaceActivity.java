@@ -27,6 +27,15 @@ public final class RaceActivity extends Activity {
     private UpdateController updates;
     private Vibrator vibrator;
 
+    static boolean isGameUrl(String url) {
+        if (url == null) return false;
+        int cut = url.indexOf('#');
+        if (cut >= 0) url = url.substring(0, cut);
+        int q = url.indexOf('?');
+        if (q >= 0) url = url.substring(0, q);
+        return GAME.equals(url);
+    }
+
     private final class NativeBridge {
         @JavascriptInterface public void vibrate(int ms) {
             if (vibrator == null || !vibrator.hasVibrator()) return;
@@ -66,10 +75,10 @@ public final class RaceActivity extends Activity {
         updates = new UpdateController(this, game, state);
         game.setWebViewClient(new WebViewClient() {
             @Override public void onPageFinished(WebView view, String url) {
-                if (GAME.equals(url)) updates.publishVersion();
+                if (isGameUrl(url)) updates.publishVersion();
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                if (GAME.equals(request.getUrl().toString())) {
+                if (isGameUrl(request.getUrl().toString())) {
                     try {
                         return new WebResourceResponse("text/html", "utf-8", openGameHtml());
                     } catch (IOException e) { throw new IllegalStateException(e); }
@@ -82,9 +91,9 @@ public final class RaceActivity extends Activity {
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                if (GAME.equals(uri.toString())) return false;
+                if (isGameUrl(uri.toString())) return false;
                 if ("nordrun://update/check".equals(uri.toString())) {
-                    if (request.hasGesture() && request.isForMainFrame() && GAME.equals(view.getUrl())) updates.open();
+                    if (request.hasGesture() && request.isForMainFrame() && isGameUrl(view.getUrl())) updates.open();
                     return true;
                 }
                 if (request.hasGesture() && request.isForMainFrame() && "https".equals(uri.getScheme())) {

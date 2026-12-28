@@ -245,9 +245,9 @@ export function planTraffic(car, field, lane, target, brake, dt = 0, bend = 0) {
 
 // Plan against the same field positions before advancing anyone. The player
 // is an ordinary traffic participant and never sets the field's base pace.
-export function stepRacePack(rivals, player, dt, tier, vehicleId, weather) {
+export function stepRacePack(rivals, player, dt, tier, vehicleId, weather, extraTraffic = []) {
   if (!rivals.length) return;
-  const field = [...rivals,player];
+  const field = extraTraffic.length ? [...rivals,player,...extraTraffic] : [...rivals,player];
   const wetPace = Math.sqrt(weather.grip);
   for (const car of rivals) {
     if (car.finish!=null) continue;

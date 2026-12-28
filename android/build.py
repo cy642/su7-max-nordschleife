@@ -6,8 +6,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-VERSION_CODE = "14"
-VERSION_NAME = "3.0.0"
+VERSION_CODE = "15"
+VERSION_NAME = "3.5.0"
 
 here = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser()

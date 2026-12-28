@@ -710,3 +710,147 @@ test('drift duel resolves winner by drift score and updates room scoreboard', t 
   assert.deepEqual(guest.wins, {mine:1, theirs:0, draws:0});
   assert.deepEqual(host.wins, {mine:0, theirs:1, draws:0});
 });
+
+test('4-player party room syncs roster, per-guest clock offsets, pose forwarding, AI pack, and mid-race leave survival', t => {
+  let now = 2000;
+  const queue = [];
+  function advance(ms) {
+    const end = now + ms;
+    while (queue.length && queue[0].at <= end) {
+      const {at, deliver} = queue.shift();
+      now = at;
+      deliver();
+    }
+    now = end;
+  }
+  let hostRef;
+  function makePairLinks(guestRoom) {
+    const hostSide = Object.assign(new EventEmitter(), {
+      open: true, label: 'nordrun-duel-1', serialization: 'json',
+      send(pkt) {
+        const raw = JSON.stringify(pkt);
+        queue.push({at: now + 15, deliver: () => { if (!guestRoom.closed) guestRoom.conn.emit('data', JSON.parse(raw)); }});
+      },
+      close() { this.open = false; }
+    });
+    const guestSide = Object.assign(new EventEmitter(), {
+      open: true, label: 'nordrun-duel-1', serialization: 'json',
+      send(pkt) {
+        const raw = JSON.stringify(pkt);
+        queue.push({at: now + 15, deliver: () => { if (hostSide.open) hostSide.emit('data', JSON.parse(raw)); }});
+      },
+      close() { this.open = false; hostSide.emit('close'); }
+    });
+    return {hostSide, guestSide};
+  }
+  let nextGuest;
+  class PartyPeer extends EventEmitter {
+    constructor(id) { super(); this.id = id; }
+    connect() {
+      const {hostSide, guestSide} = makePairLinks(nextGuest);
+      hostRef.peer.emit('connection', hostSide);
+      return guestSide;
+    }
+    destroy() { this.removeAllListeners(); }
+  }
+
+  const partySetup = {route: 'cyber', vehicle: 'ultra', weather: 'clear', mode: 'sprint', maxPlayers: 4, ai: 'sport'};
+  const host = hostRef = new FriendRoom({
+    Peer: PartyPeer, host: true, setup: partySetup, name: '房主阿泳', paint: '#17adce',
+    prepare() {}, change() {}, now: () => now
+  });
+  host.open();
+  host.peer.emit('open');
+  assert.equal(host.phase, 'waiting');
+
+  const guests = [1, 2, 3].map((idx) => {
+    const g = new FriendRoom({
+      Peer: PartyPeer, host: false, code: host.code, name: '好友' + idx, paint: '#ff440' + idx,
+      prepare() {}, change() {}, now: () => now + idx * 30000 // distinct device clocks!
+    });
+    nextGuest = g;
+    g.open();
+    g.peer.emit('open');
+    advance(60);
+    return g;
+  });
+  t.after(() => { host.close(false); for (const g of guests) g.close(false); });
+
+  // A 5th player must be rejected as full
+  let rejectedKind = '';
+  const fifth = Object.assign(new EventEmitter(), {
+    open: true, label: 'nordrun-duel-1', serialization: 'json',
+    send(d) { rejectedKind = d.kind; }, close() {}
+  });
+  host.peer.emit('connection', fifth);
+  assert.equal(rejectedKind, 'full');
+
+  assert.equal(host.playerCount(), 4);
+  assert.equal(host.aiCount(), 2); // 4 humans + 2 AI = 6 cars!
+  for (const [i, g] of guests.entries()) {
+    assert.equal(g.phase, 'lobby');
+    assert.equal(g.slot, i + 1);
+    assert.equal(g.playerCount(), 4);
+    assert.equal(g.aiCount(), 2);
+  }
+
+  // Ready all 4 players -> verify synchronized start despite different clock offsets
+  host.ready();
+  guests[0].ready();
+  guests[1].ready();
+  advance(60);
+  assert.equal(host.phase, 'lobby', 'must wait for 4th player before loading');
+  guests[2].ready();
+  advance(150);
+
+  for (const r of [host, ...guests]) {
+    assert.equal(r.phase, 'racing');
+    assert.ok(Math.abs(r.seconds() - host.seconds()) < 1e-6, 'all 4 device clocks aligned');
+  }
+  // Distinct 4-wide starting lanes
+  const startLanes = new Set([host, ...guests].map(r => r.myGridLane()));
+  assert.equal(startLanes.size, 4);
+
+  // Advance past countdown, exchange poses & AI pack
+  advance(host.start + 3000 - now + 500);
+  guests[0].position({...car, s: 28, lane: -1.1}, 0.5, 0, false);
+  host.syncAiPack([
+    {s: 22, lane: -2.25, v: 30, h: 0, brakeTime: 0, finish: null},
+    {s: 15, lane: 2.25, v: 29, h: 0, brakeTime: 0.1, finish: null}
+  ], 0.5);
+  advance(60);
+
+  // Guest 2 receives Guest 1's forwarded pose AND Host's AI pack!
+  assert.ok(guests[1].sampleSlot(1, 0.6).s >= 28);
+  assert.ok(guests[1].sampleAi(0, 0.6).s >= 20);
+
+  // Guest 3 leaves mid-race -> remaining 3 humans keep racing instead of aborting room!
+  guests[2].close(true);
+  advance(60);
+  assert.equal(host.phase, 'racing');
+  assert.equal(guests[0].phase, 'racing');
+  assert.equal(guests[1].phase, 'racing');
+  assert.equal(host.playerCount(), 3);
+
+  // Remaining 3 humans finish + AI #0 finishes -> full leaderboard settles cleanly
+  advance(55000);
+  guests[0].finish(52.10);
+  host.finish(53.40);
+  host.syncAiPack([
+    {s: 2600, lane: -2.25, v: 50, h: 0, brakeTime: 0, finish: 52.80},
+    {s: 2540, lane: 2.25, v: 48, h: 0, brakeTime: 0, finish: null}
+  ], 53.5);
+  guests[1].finish(54.20);
+  advance(100);
+
+  for (const r of [host, guests[0], guests[1]]) {
+    assert.equal(r.phase, 'result');
+    const board = r.finalStandings();
+    assert.equal(board[0].shortName, '好友1');
+    assert.equal(board[1].isAi, true); // AI #0 took P2 at 52.80s ahead of Host (53.40s)!
+    assert.equal(board[2].shortName, '房主阿泳');
+    assert.equal(board[3].shortName, '好友2');
+  }
+  assert.equal(guests[0].outcome(), 'win');
+  assert.equal(host.outcome(), 'lose');
+});

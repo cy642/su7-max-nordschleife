@@ -4,24 +4,35 @@ import {getVehicle} from './vehicles.mjs';
 
 const {clamp,smoothstep}=T.MathUtils;
 
-function friendTag(){
+function friendTag(initialLabel='好友',initialAccent='#6ef8eb'){
   const canvas=document.createElement('canvas');
-  canvas.width=224;canvas.height=112;
+  canvas.width=288;canvas.height=112;
   const c=canvas.getContext('2d');
-  c.beginPath();c.moveTo(23,5);c.lineTo(201,5);
-  c.quadraticCurveTo(218,5,218,22);c.lineTo(218,64);
-  c.quadraticCurveTo(218,81,201,81);c.lineTo(23,81);
-  c.quadraticCurveTo(6,81,6,64);c.lineTo(6,22);c.quadraticCurveTo(6,5,23,5);
-  c.fillStyle='rgba(7,25,37,.93)';c.fill();
-  c.lineWidth=4;c.strokeStyle='#6ef8eb';c.stroke();
-  c.fillStyle='#6ef8eb';
-  c.beginPath();c.moveTo(95,89);c.lineTo(129,89);c.lineTo(112,108);c.fill();
-  c.beginPath();c.arc(48,30,11,0,2*Math.PI);c.fill();
-  c.beginPath();c.arc(48,64,19,Math.PI,2*Math.PI);c.fill();
-  c.font='bold 48px "Microsoft YaHei", sans-serif';
-  c.fillStyle='#f2fffd';c.textAlign='center';c.textBaseline='middle';
-  c.fillText('好友',139,45);
   const map=new T.CanvasTexture(canvas);map.colorSpace=T.SRGBColorSpace;
+  let lastKey='';
+  function paintTag(label,accent){
+    const safe=String(label||'好友').slice(0,12);
+    const col=/^#[0-9a-f]{6}$/i.test(accent)?accent:'#6ef8eb';
+    const key=safe+'|'+col;
+    if(key===lastKey)return;
+    lastKey=key;
+    c.clearRect(0,0,288,112);
+    c.beginPath();c.moveTo(23,5);c.lineTo(265,5);
+    c.quadraticCurveTo(282,5,282,22);c.lineTo(282,64);
+    c.quadraticCurveTo(282,81,265,81);c.lineTo(23,81);
+    c.quadraticCurveTo(6,81,6,64);c.lineTo(6,22);c.quadraticCurveTo(6,5,23,5);
+    c.fillStyle='rgba(7,25,37,.93)';c.fill();
+    c.lineWidth=4;c.strokeStyle=col;c.stroke();
+    c.fillStyle=col;
+    c.beginPath();c.moveTo(127,89);c.lineTo(161,89);c.lineTo(144,108);c.fill();
+    c.beginPath();c.arc(42,30,10,0,2*Math.PI);c.fill();
+    c.beginPath();c.arc(42,63,18,Math.PI,2*Math.PI);c.fill();
+    c.font='bold 40px "Microsoft YaHei", sans-serif';
+    c.fillStyle='#f2fffd';c.textAlign='center';c.textBaseline='middle';
+    c.fillText(safe,168,45,196);
+    map.needsUpdate=true;
+  }
+  paintTag(initialLabel,initialAccent);
   const sprite=new T.Sprite(new T.SpriteMaterial({
     map,depthWrite:false,fog:false,toneMapped:false,sizeAttenuation:false
   }));
@@ -29,12 +40,13 @@ function friendTag(){
   const viewport=new T.Vector2();
   sprite.onBeforeRender=(renderer,scene,camera)=>{
     const h=renderer.getSize(viewport).y;
-    const width=2*clamp(h*.084,52,78)/(h*camera.projectionMatrix.elements[5]);
+    const width=2*clamp(h*.105,64,98)/(h*camera.projectionMatrix.elements[5]);
     if(sprite.scale.x!==width){
-      sprite.scale.set(width,width*.5,1);
+      sprite.scale.set(width,width*(112/288),1);
       sprite.updateMatrixWorld();
     }
   };
+  sprite.userData.paintTag=paintTag;
   return sprite;
 }
 
@@ -100,11 +112,15 @@ function copyRig(source,vehicle){
   };
 }
 
-export function createFriendCar(model){
-  const object=new T.Group(),tag=friendTag();
-  object.name='Friend racer';object.visible=false;object.add(tag);
+export function createFriendCar(model,{alwaysGhost=false,label='好友',accent='#6ef8eb'}={}){
+  const object=new T.Group(),tag=friendTag(label,accent);
+  object.name=alwaysGhost?'Challenge ghost':'Friend racer';
+  object.visible=false;object.add(tag);
   let vehicle,rig;
-  function setVehicle(vehicleId,paintHex){
+  function setLabel(nextLabel,nextAccent=accent){
+    tag.userData.paintTag(nextLabel,nextAccent);
+  }
+  function setVehicle(vehicleId,paintHex,{allowSamePaint=alwaysGhost}={}){
     const next=getVehicle(vehicleId),source=model.vehicleRig(next.id);
     if(vehicle!==next){
       rig?.dispose();
@@ -115,7 +131,7 @@ export function createFriendCar(model){
     const valid=Number.isInteger(paintHex)&&paintHex>=0&&paintHex<=0xffffff ||
       typeof paintHex==='string'&&/^#[0-9a-f]{6}$/i.test(paintHex);
     const paint=new T.Color(valid?paintHex:next.color),local=source.paints[0].color;
-    if(Math.hypot(local.r-paint.r,local.g-paint.g,local.b-paint.b)<.12)
+    if(!allowSamePaint&&Math.hypot(local.r-paint.r,local.g-paint.g,local.b-paint.b)<.12)
       paint.setHex(local.r>.45?0x2bcdda:0xff853e);
     rig.paint(paint);
   }
@@ -127,16 +143,18 @@ export function createFriendCar(model){
     const dx=relative?Math.abs(pose.lane-player.lane):0;
     const distance=Math.hypot(dz,dx);
     if(distance>420)return;
-    // Preserve side-by-side battles, but fade the ghost on overlap. A car
-    // directly behind can also sit between a chase camera and the player.
     const gap=Math.max(Math.abs(dz)/vehicle.length,dx/vehicle.width);
     let visibility=smoothstep(gap,.5,1.25);
     if(!lookingBack && viewMode<=1 && dz<0)
       visibility*=smoothstep(dx,1.3,2.75);
+    if(alwaysGhost){
+      const minHolo=viewMode<=1?.22:0;
+      visibility=Math.max(minHolo,visibility*.64);
+    }
     if(visibility<=.005)return;
     object.visible=true;
     rig.visibility.value=visibility*(1-smoothstep(distance,340,420));
-    tag.material.opacity=visibility*(1-smoothstep(distance,85,145));
+    tag.material.opacity=Math.min(1,(alwaysGhost?visibility*1.45:visibility))*(1-smoothstep(distance,95,155));
     tag.visible=tag.material.opacity>.01;
     place(object,pose.s,pose.lane,.018,pose.h||0);
     rig.move(pose);
@@ -146,5 +164,5 @@ export function createFriendCar(model){
     rig?.dispose();rig=null;vehicle=null;
     tag.material.map.dispose();tag.material.dispose();
   }
-  return {object,setVehicle,update,dispose};
+  return {object,setVehicle,setLabel,update,dispose};
 }

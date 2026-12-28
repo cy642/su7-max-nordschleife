@@ -94,7 +94,7 @@ final class UpdateController {
     }
 
     void publishVersion() {
-        if (!RaceActivity.GAME.equals(game.getUrl()) || destroyed) return;
+        if (!RaceActivity.isGameUrl(game.getUrl()) || destroyed) return;
         String data = "{current:" + JSONObject.quote(version)
                 + ",available:" + JSONObject.quote(preferences.getString("available", "")) + "}";
         game.evaluateJavascript("window.nordrunUpdate=" + data + ";"

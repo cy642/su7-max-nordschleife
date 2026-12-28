@@ -602,10 +602,45 @@ header,.garageFoot{left:var(--edge);right:var(--edge)}
 .achCard small{display:block;font-size:10.5px;color:#9eb5bc;line-height:1.35;margin-top:2px}
 .dialog details{margin-top:14px;font-size:11px;color:#94b0b6}.dialog details p{font-size:11px}
 
-/* Friend room */
+/* Friend room & Ghost Challenge */
 .duel :is(#help,#mixBtn,#racePhoto,#rewindBtn){display:none}
 .duel #audio{border-radius:9px}
 .duelTabs,.inviteActions,.duelPair{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.duelTabs.tabs3{grid-template-columns:repeat(3,1fr)}
+.nickBar{display:flex;align-items:center;gap:8px;margin-bottom:10px;padding:7px 10px;border-radius:9px;background:#091b26;border:1px solid var(--line)}
+.nickBar label{font-size:12px;color:#9eb9c2;white-space:nowrap}
+.nickBar input{flex:1;min-width:0;background:#102735;border:1px solid rgba(130,185,198,.34);border-radius:6px;padding:5px 9px;color:#eef8fa;font:inherit;font-size:12.5px}
+.duelSelectInline{flex:1;padding:5px 8px;border-radius:7px;background:#102735;border:1px solid var(--line);color:#eef8fa;font:inherit;font-size:11.5px}
+#chalInput{display:block;width:100%;background:#081924;color:#effbff;border:1px solid var(--line-bright);border-radius:8px;padding:8px 10px;margin:6px 0;font:12.5px/1.45 Consolas,"Microsoft YaHei",monospace;resize:vertical}
+#chalHint{font-size:12px;line-height:1.5;color:#b3cbd4}
+.duelInviteMini{padding:2px 8px;border-radius:999px;background:rgba(24,66,80,.92);border:1px solid var(--line-bright);font:600 11px Consolas,"Microsoft YaHei",monospace;color:var(--aqua)}
+.duelInviteMini:hover{background:#235666;color:#fff}
+.duelCap{font:600 11px Consolas,monospace;color:#b6d0d8}
+.pSwatchMini{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;vertical-align:middle;box-shadow:0 0 0 1.5px rgba(255,255,255,.35)}
+.aiFillNotice{margin:0 0 8px;padding:6px 10px;border-radius:8px;background:rgba(26,56,70,.72);border:1px solid rgba(107,232,231,.3);font-size:11.5px;color:#d6f5f7}
+.partyBoard{display:grid;gap:4px;margin-bottom:10px;padding:8px 10px;border-radius:10px;background:#091b26;border:1px solid var(--line)}
+.partyRow{display:flex;align-items:center;gap:8px;padding:5px 7px;border-radius:6px;font-size:12.5px;background:rgba(20,44,56,.45)}
+.partyRow.me{background:rgba(107,232,231,.18);border-left:2.5px solid var(--aqua);font-weight:700;color:#fff}
+.partyRow.ai{opacity:.86}
+.partyRow .pRank{width:28px;font:700 12px Consolas,monospace;color:#ffd878}
+.partyRow .pName{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.partyRow .pMark{font:700 12.5px Consolas,monospace;color:var(--aqua)}
+.partyRow .pMark small{font-size:10.5px;color:#95b3bc;font-weight:500;margin-left:4px}
+.chalCard{padding:12px;border-radius:11px;background:linear-gradient(145deg,#102938,#091923);border:1px solid rgba(255,210,110,.45);margin-bottom:10px}
+.chalChallenger{font-size:13px;color:#d8ecef;margin-bottom:8px}
+.chalChallenger b{color:#ffd878}
+.chalTarget{display:flex;align-items:baseline;justify-content:space-between;padding:8px 11px;border-radius:8px;background:rgba(255,210,110,.12);border-left:3px solid #ffd878;margin-bottom:8px}
+.chalTarget span{font-size:11.5px;color:#d8e6ea}
+.chalTarget strong{font:800 20px Consolas,monospace;color:#ffd878}
+.chalTarget strong small{font-size:11px;color:#b5ccd3;font-weight:500;margin-left:4px}
+.chalVsBanner{margin:8px 0 10px;padding:10px 12px;border-radius:10px;background:linear-gradient(135deg,rgba(46,38,16,.9),rgba(14,32,44,.92));border:1px solid rgba(255,212,118,.52)}
+.chalVsBanner.won{background:linear-gradient(135deg,rgba(16,58,52,.92),rgba(12,30,42,.92));border-color:var(--aqua)}
+.chalVsHead{display:flex;align-items:center;justify-content:space-between;font-size:13px;font-weight:750;color:#ffe6a3}
+.chalVsBanner.won .chalVsHead{color:#8dffc8}
+.chalVsSub{font-size:11.5px;color:#bed4db;margin-top:4px;font-family:Consolas,"Microsoft YaHei",monospace}
+.chalShareBox{margin-top:11px;padding:9px 10px;border-radius:10px;background:rgba(10,26,36,.86);border:1px dashed rgba(107,232,231,.42);display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.chalShareBox input{flex:1 1 110px;min-width:96px;padding:6px 9px;border-radius:7px;background:#091923;border:1px solid var(--line);color:#eef8fa;font:inherit;font-size:12px}
+.chalShareBox .chalCopyBtn{width:auto;margin:0;flex:1 1 auto;background:linear-gradient(135deg,rgba(26,74,88,.95),rgba(16,46,58,.95));border-color:var(--line-bright);color:#dffcfb;font-weight:700}
 .duelTabs{margin-bottom:13px;border-bottom:1px solid var(--line)}
 .duelTabs button,.inviteActions button{font-size:13px;font-weight:650;min-height:38px;border-radius:7px}
 .duelTabs button{color:#a2b9c2;border-radius:0;border-bottom:2px solid transparent;background:none}
@@ -952,7 +987,7 @@ header,.garageFoot{left:var(--edge);right:var(--edge)}
 <div class="shade" id="shade"></div>
 
 <header>
-  <div class="brandBox"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><span class="brand">北环竞速</span><span class="verBadge">HYPER 3.3</span><span class="divider"></span><span class="micro appName">NORDRUN  /  TRACK CLUB</span></div>
+  <div class="brandBox"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><span class="brand">北环竞速</span><span class="verBadge">HYPER 3.5</span><span class="divider"></span><span class="micro appName">NORDRUN  /  TRACK CLUB</span></div>
   <div class="tools">
     <button id="driverPill" class="small driverPill" title="打开性能改装工坊与悬赏合约">🌱 Lv.1 <b>800 CR</b></button>
     <button id="careerBtn" class="small" title="查看车手档案与成就徽章">🏆 成就 0/12</button>
