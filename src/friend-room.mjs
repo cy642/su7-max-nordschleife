@@ -5,6 +5,16 @@ import {WEATHERS} from './weather.mjs';
 const alphabet='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const channel='nordrun-duel-1';
 const finite=(v,min,max)=>Number.isFinite(v)&&v>=min&&v<=max;
+export const DUEL_EMOTES=[
+  {id:'ready',   text:'快准备发车！'},
+  {id:'rematch', text:'再来一把！'},
+  {id:'nice',    text:'这弯太极限了'},
+  {id:'map',     text:'换张赛道？'},
+  {id:'lead',    text:'吸我尾流！'},
+  {id:'gg',      text:'承让承让'}
+];
+const emoteMap=Object.fromEntries(DUEL_EMOTES.map(e=>[e.id,e.text]));
+
 export function roomCode(){
   return Array.from(crypto.getRandomValues(new Uint8Array(8)),x=>alphabet[x%32]).join('');
 }
@@ -12,13 +22,17 @@ export function parseRoom(text){
   const code=String(text).trim().split('#room=').pop().toUpperCase().replace(/[\s-]/g,'');
   return code.length===8&&[...code].every(x=>alphabet.includes(x))?code:'';
 }
+export function readPaint(hex){
+  return typeof hex==='string'&&/^#[0-9a-f]{6}$/i.test(hex)?hex.toLowerCase():null;
+}
 export function readSetup(data){
   if(!data||typeof data!=='object')return null;
-  const {route,vehicle,weather,mode}=data;
+  const {route,vehicle,weather,mode,rule}=data;
   if(![route,vehicle,weather,mode].every(x=>typeof x==='string')||
     !Object.hasOwn(ROUTES,route)||!Object.hasOwn(VEHICLES,vehicle)||!Object.hasOwn(WEATHERS,weather)||
     !['sprint','full'].includes(mode))return null;
-  return {route,vehicle,weather,mode};
+  if(rule!==undefined&&(typeof rule!=='string'||!['race','drift'].includes(rule)))return null;
+  return rule==='drift'?{route,vehicle,weather,mode,rule}:{route,vehicle,weather,mode};
 }
 export function gridLane(host,round){
   return host===(round%2===1)?-2.2:2.2;
@@ -69,12 +83,15 @@ export function raceGap(local,remote){
 const connectError='连接超时。确认房间码和两端版本，或换用同一个 Wi-Fi 再试。';
 const dropped='与好友的连接已断开，本局不计成绩。';
 export class FriendRoom {
-  constructor({Peer,config,relay=null,relayDelay=5500,host,code,setup,change,prepare,now=()=>performance.now()}){
+  constructor({Peer,config,relay=null,relayDelay=5500,host,code,setup,paint=null,change,prepare,onEvent=null,now=()=>performance.now()}){
     this.host=host;
     this.code=host?roomCode():parseRoom(code);
     this.setup=host?readSetup(setup):null;
+    this.paint=readPaint(paint);
+    this.otherPaint=null;
     this.change=change;
     this.prepare=prepare;
+    this.onEvent=onEvent;
     this.now=now;
     this.Peer=Peer;this.config=config;
     this.relayFactory=relay;
@@ -91,6 +108,12 @@ export class FriendRoom {
     this.reconnects=0;
     this.relayFallbackUsed=false;
     this.localFinish=this.otherFinish=null;
+    this.localDrift=this.otherDrift=0;
+    this.wins={mine:0,theirs:0,draws:0};
+    this.lastEmote=null;
+    this.lastEmoteSent=0;
+    this.lastHornSent=0;
+    this.lastScoreSent=0;
   }
   open(){
     if(!this.code||this.host&&!this.setup)return this.fail('房间设置无效。');
@@ -239,7 +262,7 @@ export class FriendRoom {
       this.lastHeard=this.now();
       this.flushOutbox();
       if(this.host){
-        this.send('offer',{setup:this.setup});
+        this.send('offer',{setup:this.setup,paint:this.paint});
         this.ping();
       }else{
         this.send('relay-join');
@@ -281,7 +304,7 @@ export class FriendRoom {
       this.relayAt=Infinity;
       this.lastHeard=this.now();
       this.flushOutbox();
-      if(this.host)this.send('offer',{setup:this.setup});
+      if(this.host)this.send('offer',{setup:this.setup,paint:this.paint});
       this.ping();
     };
     const onBroken=isError=>{
@@ -363,21 +386,41 @@ export class FriendRoom {
     if(!this.host&&m.kind==='offer'&&this.phase==='connecting'){
       this.setup=readSetup(m.setup);
       if(!this.setup)return this.fail('赛道或车型不兼容，请更新后再试。');
-      if(!this.send('hello'))return;
+      this.otherPaint=readPaint(m.paint);
+      if(!this.send('hello',{paint:this.paint}))return;
       this.phase='lobby';this.until=Infinity;this.relayAt=Infinity;this.change();return;
     }
     if(this.host&&m.kind==='relay-join'&&this.phase==='waiting'){
-      this.send('offer',{setup:this.setup});
+      this.send('offer',{setup:this.setup,paint:this.paint});
       this.ping();
       return;
     }
     if(this.host&&m.kind==='hello'&&this.phase==='waiting'){
+      this.otherPaint=readPaint(m.paint);
       // Direct P2P succeeded; release idle standby relay.
       if(this.standbyRelay&&this.standbyRelay!==this.conn){
         try{this.standbyRelay.close();}catch{}
         this.standbyRelay=null;
       }
       this.phase='lobby';this.until=Infinity;this.change();return;
+    }
+    if(m.kind==='emote'&&typeof m.id==='string'&&Object.hasOwn(emoteMap,m.id)&&['lobby','result','racing'].includes(this.phase)){
+      this.lastEmote={from:'them',id:m.id,text:emoteMap[m.id],at:now};
+      this.onEvent?.({type:'emote',from:'them',id:m.id,text:emoteMap[m.id]});
+      return;
+    }
+    if(m.kind==='horn'&&this.phase==='racing'){
+      this.onEvent?.({type:'horn'});
+      return;
+    }
+    if(!this.host&&m.kind==='setup'&&['lobby','result'].includes(this.phase)){
+      const next=readSetup(m.setup);
+      if(!next)return;
+      this.setup=next;
+      this.mine=this.theirs=false;
+      this.onEvent?.({type:'setup',setup:next});
+      this.change();
+      return;
     }
     if(m.round!==this.round)return;
     if(m.kind==='ready'&&['lobby','result'].includes(this.phase)){
@@ -399,8 +442,12 @@ export class FriendRoom {
       this.frames.push(p);
       if(this.frames.length>20)this.frames.shift();
     }
+    if(m.kind==='score'&&this.otherFinish==null&&Number.isSafeInteger(m.drift)&&finite(m.drift,0,999999)){
+      this.otherDrift=m.drift;
+    }
     if(m.kind==='finish'&&this.otherFinish==null&&this.validTime(m.time)){
       this.otherFinish=m.time;
+      if(Number.isSafeInteger(m.drift)&&finite(m.drift,0,999999))this.otherDrift=m.drift;
       this.checkFinish();
     }
     if(m.kind==='result'&&!this.host){
@@ -410,8 +457,47 @@ export class FriendRoom {
       if(m.host!=null&&!this.validTime(m.host)||m.guest!=null&&m.guest!==this.localFinish)return;
       if(m.host==null&&m.guest==null)return;
       this.localFinish=m.guest;this.otherFinish=m.host;
+      if(Number.isSafeInteger(m.hostDrift)&&finite(m.hostDrift,0,999999))this.otherDrift=m.hostDrift;
+      if(Number.isSafeInteger(m.guestDrift)&&finite(m.guestDrift,0,999999))this.localDrift=m.guestDrift;
       this.result();
     }
+  }
+  updateSetup(nextSetup){
+    if(!this.host||this.closed||!['lobby','result'].includes(this.phase))return false;
+    const valid=readSetup(nextSetup);
+    if(!valid)return false;
+    this.setup=valid;
+    this.mine=this.theirs=false;
+    if(!this.send('setup',{setup:valid}))return false;
+    this.change();
+    return true;
+  }
+  emote(id){
+    if(this.closed||!Object.hasOwn(emoteMap,id)||!['lobby','result','racing'].includes(this.phase))return false;
+    const now=this.now();
+    if(now-this.lastEmoteSent<900)return false;
+    this.lastEmoteSent=now;
+    this.lastEmote={from:'me',id,text:emoteMap[id],at:now};
+    if(!this.send('emote',{id}))return false;
+    this.onEvent?.({type:'emote',from:'me',id,text:emoteMap[id]});
+    return true;
+  }
+  horn(){
+    if(this.closed||this.phase!=='racing')return false;
+    const now=this.now();
+    if(now-this.lastHornSent<1000)return false;
+    this.lastHornSent=now;
+    return this.send('horn');
+  }
+  score(driftPoints){
+    if(this.closed||this.phase!=='racing'||this.localFinish!=null)return;
+    const val=Math.max(0,Math.round(driftPoints||0));
+    this.localDrift=val;
+    const now=this.now();
+    if(now-this.lastScoreSent<250)return;
+    this.lastScoreSent=now;
+    if(this.conn?.dataChannel?.bufferedAmount>8192||this.conn?.bufferSize>0)return;
+    this.send('score',{drift:val});
   }
   ready(){
     if(this.closed||this.mine||!['lobby','result'].includes(this.phase))return;
@@ -427,6 +513,8 @@ export class FriendRoom {
     this.phase='loading';this.until=this.now()+35000;
     this.localLoaded=this.otherLoaded=false;this.deadline=0;
     this.localFinish=this.otherFinish=null;
+    this.localDrift=this.otherDrift=0;
+    this.lastScoreSent=0;
     this.best=null;this.pings=[];
     const route=ROUTES[this.setup.route];
     this.total=this.setup.mode==='full'?route.length:route.sprint;
@@ -486,10 +574,12 @@ export class FriendRoom {
   validTime(t){
     return finite(t,this.total/130,this.seconds()+1);
   }
-  finish(t){
+  finish(t,driftPoints=0){
     if(this.phase!=='racing'||this.localFinish!=null)return;
     this.localFinish=t;
-    if(this.send('finish',{time:t}))this.checkFinish();
+    this.localDrift=Math.max(0,Math.round(driftPoints||0));
+    const payload=this.setup?.rule==='drift'?{time:t,drift:this.localDrift}:{time:t};
+    if(this.send('finish',payload))this.checkFinish();
   }
   checkFinish(){
     if(this.host&&this.localFinish!=null&&this.otherFinish!=null)return this.settle();
@@ -497,10 +587,29 @@ export class FriendRoom {
     this.change();
   }
   settle(){
-    if(this.send('result',{host:this.localFinish,guest:this.otherFinish}))this.result();
+    const payload=this.setup?.rule==='drift'
+      ?{host:this.localFinish,guest:this.otherFinish,hostDrift:this.localDrift,guestDrift:this.otherDrift}
+      :{host:this.localFinish,guest:this.otherFinish};
+    if(this.send('result',payload))this.result();
+  }
+  outcome(){
+    const me=this.localFinish,them=this.otherFinish;
+    if(this.setup?.rule==='drift'){
+      if(me===null&&them!==null)return 'lose';
+      if(me!==null&&them===null)return 'win';
+      if(this.localDrift!==this.otherDrift)return this.localDrift>this.otherDrift?'win':'lose';
+    }
+    const gap=me!==null&&them!==null?Math.round(me*100)-Math.round(them*100):null;
+    if(gap===0)return 'draw';
+    return me!==null&&(them===null||me<them)?'win':'lose';
   }
   result(){
-    this.phase='result';this.mine=this.theirs=false;this.change();
+    this.phase='result';this.mine=this.theirs=false;
+    const out=this.outcome();
+    if(out==='win')this.wins.mine++;
+    else if(out==='lose')this.wins.theirs++;
+    else this.wins.draws++;
+    this.change();
   }
   fail(reason){
     if(this.closed)return;

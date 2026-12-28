@@ -615,3 +615,98 @@ test('automatic WSS relay fallback completes handshake and race when P2P ICE fai
   assert.equal(guest.phase, 'racing');
   assert.equal(prepared.length, 2);
 });
+
+test('host lobby setup updates sync to guest and reset ready states', t => {
+  const {host,guest,advance} = pair(t);
+  guest.ready();
+  advance(100);
+  assert.equal(host.theirs, true);
+  assert.equal(guest.mine, true);
+
+  const next = {route:'fuji', vehicle:'ultra', weather:'sunset', mode:'sprint', rule:'drift'};
+  assert.equal(host.updateSetup(next), true);
+  advance(100);
+  assert.deepEqual(guest.setup, next);
+  assert.equal(host.mine, false);
+  assert.equal(host.theirs, false);
+  assert.equal(guest.mine, false);
+  assert.equal(guest.theirs, false);
+  // Guest cannot mutate setup
+  assert.equal(guest.updateSetup(setup), false);
+});
+
+test('paint sync, allowlisted emotes, and horn cooldown work end-to-end', t => {
+  let now = 1000;
+  const hostEvents = [], guestEvents = [];
+  const queue = [];
+  function advance(ms) {
+    const end = now + ms;
+    while (queue.length && queue[0].at <= end) {
+      const {at, deliver} = queue.shift();
+      now = at; deliver();
+    }
+    now = end;
+  }
+  function link(target, options) {
+    return Object.assign(new EventEmitter(), options, {
+      open:true,
+      send(packet) {
+        const data = JSON.stringify(packet);
+        queue.push({at:now+20, deliver:()=>target.conn.emit('data', JSON.parse(data))});
+      }
+    });
+  }
+  class Peer extends EventEmitter {
+    constructor(id) { super(); this.id = id; }
+    connect(id, options) { host.peer.emit('connection', link(guest, options)); return link(host, options); }
+    destroy() {}
+  }
+  const host = new FriendRoom({Peer, host:true, setup, paint:'#ff4400', change(){}, prepare(){}, onEvent:e=>hostEvents.push(e), now:()=>now});
+  const guest = new FriendRoom({Peer, host:false, code:host.code, paint:'#00ccff', change(){}, prepare(){}, onEvent:e=>guestEvents.push(e), now:()=>now+100});
+  t.after(() => { host.close(false); guest.close(false); });
+  host.open(); host.peer.emit('open');
+  guest.open(); guest.peer.emit('open');
+  host.conn.emit('open'); guest.conn.emit('open');
+  advance(100);
+  assert.equal(host.otherPaint, '#00ccff');
+  assert.equal(guest.otherPaint, '#ff4400');
+
+  assert.equal(guest.emote('invalid-id'), false);
+  assert.equal(guest.emote('ready'), true);
+  assert.equal(guest.emote('nice'), false); // anti-spam cooldown
+  advance(100);
+  assert.ok(hostEvents.some(e => e.type === 'emote' && e.id === 'ready'));
+
+  // Enter race and verify horn
+  guest.ready(); host.ready();
+  advance(200);
+  assert.equal(host.phase, 'racing');
+  assert.equal(host.horn(), true);
+  assert.equal(host.horn(), false); // 1s horn cooldown
+  advance(100);
+  assert.ok(guestEvents.some(e => e.type === 'horn'));
+});
+
+test('drift duel resolves winner by drift score and updates room scoreboard', t => {
+  const driftSetup = {...setup, rule:'drift'};
+  const {host,guest,advance,start,drive} = pair(t, driftSetup);
+  start();
+  drive(55);
+  guest.score(1450);
+  host.score(920);
+  advance(100);
+  assert.equal(host.otherDrift, 1450);
+  assert.equal(guest.otherDrift, 920);
+  // Host crosses slightly earlier, but Guest wins on higher drift score!
+  drive(5);
+  host.finish(60, 950);
+  drive(1);
+  guest.finish(61, 1520);
+  advance(100);
+  assert.equal(host.phase, 'result');
+  assert.equal(guest.phase, 'result');
+  assert.equal(guest.outcome(), 'win');
+  assert.equal(host.outcome(), 'lose');
+  assert.deepEqual(guest.wins, {mine:1, theirs:0, draws:0});
+  assert.deepEqual(host.wins, {mine:0, theirs:1, draws:0});
+});

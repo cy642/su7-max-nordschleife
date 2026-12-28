@@ -1093,6 +1093,35 @@ function invited(){
  if(code)openFriends(code);
 }
 window.addEventListener('hashchange',invited);
+function handleFriendEvent(ev){
+ if(!room)return;
+ if(ev.type==='emote'){
+   friends.showEmote(ev.from,ev.text);
+   if(ev.from==='them'){
+     beep(true);haptic(14);
+     if(state==='race'||state==='countdown')announce('好友：'+ev.text,1.6);
+   }
+ }else if(ev.type==='setup'){
+   beep(true);haptic(12);
+ }else if(ev.type==='horn'&&state==='race'){
+   const dz=friendPose?friendPose.s-player.s:0,dx=friendPose?friendPose.lane-player.lane:0;
+   const dist=Math.hypot(dz,dx);
+   const level=clamp(1-dist/160,.16,.78);
+   const pan=clamp(dx/7,-1,1)*(lookingBack?-1:1);
+   const rate=clamp(1+((friendPose?.v||0)-player.v)*.004,.86,1.16);
+   audio.play('horn',{group:'traffic',level,rate,pan,cooldown:.75});
+   haptic(16);
+   if(alertLife<.4)announce('📯 好友向你鸣笛',1.2);
+ }
+}
+function honkFriend(){
+ if(!isDuel()||state!=='race'||!room)return;
+ if(!room.horn())return;
+ audio.play('horn',{group:'cues',level:.62,rate:1,pan:0,cooldown:.75});
+ haptic(12);
+}
+bind('hornBtn',honkFriend);
+
 function connectFriend(host,code,setup){
  if(room||state!=='friends')return;
  dialog(host?'正在创建房间…':'正在连接好友…','<p>正在建立连接（优先直连，受限网络自动切换中继），请保持游戏在前台。</p>',[['取消连接',leaveFriends]]);
@@ -1109,7 +1138,9 @@ function connectFriend(host,code,setup){
    sdpSemantics:'unified-plan'
  };
  const forceRelay=location.search.includes('relay=1');
- const session=room=new FriendRoom({Peer,config,relay:createMqttRelay,relayDelay:forceRelay?0:5500,host,code,setup,prepare:prepareDuel,
+ const myPaint=getPaint(paintMap[vehicle.id]||'stock',vehicle).hex;
+ const session=room=new FriendRoom({Peer,config,relay:createMqttRelay,relayDelay:forceRelay?0:5500,host,code,setup,paint:myPaint,prepare:prepareDuel,
+   onEvent:ev=>{if(room===session)handleFriendEvent(ev);},
    change:()=>{if(room===session)showRoom();}});
  session.open();
  if(forceRelay&&!host)session.switchToRelay();
@@ -1147,7 +1178,7 @@ function showRoom(){
    case 'result':{
      const first=state!=='finished';
      state='finished';friends.connected(room,true);
-     if(first)finishAudio(room.localFinish!==null&&(room.otherFinish===null||room.localFinish<=room.otherFinish),true);
+     if(first)finishAudio(room.outcome()==='win',true);
      break;
    }
    case 'error':
@@ -1166,9 +1197,11 @@ function prepareDuel(setup){
  vehicle=getVehicle(setup.vehicle);player.vehicleId=vehicle.id;wing=0;wingOpen=false;
  demoControls.setVehicle(vehicle.id);model.setVehicle(vehicle.id);model.updateWing(0);
  const team=['#15b9d2','#ff8d32'];
- model.setPaint(team[room.host?0:1]);
+ const myColor=room.paint||getPaint(paintMap[vehicle.id]||'stock',vehicle).hex||team[room.host?0:1];
+ const peerColor=room.otherPaint||team[room.host?1:0];
+ model.setPaint(myColor);
  friendCar??=createFriendCar(model);worlds.actors.add(friendCar.object);
- friendCar.setVehicle(vehicle.id,team[room.host?1:0]);friendPose=room.sample(0);
+ friendCar.setVehicle(vehicle.id,peerColor);friendPose=room.sample(0);
  document.body.classList.add('duel');
  startRace();
  // WebGL can queue work after render() returns. Allow the first grid frame
@@ -1189,13 +1222,23 @@ function leaveFriends(){
  garage();
 }
 function duelHUD(){
- const delta=raceGap(room.history,room.frames);
- const diff=Math.round(Math.abs(delta));
  $('clockLabel').textContent=(room.transport==='relay'?'中继 · ':'直连 · ')+(room.rtt??'—')+' ms';
  if(room.otherFinish!==null){
    $('metricLabel').textContent='完赛倒计时';
    $('position').textContent=Math.max(0,Math.ceil((room.deadline-performance.now())/1000))+' s';
- }else if(delta===null){
+   return;
+ }
+ if(room.setup?.rule==='drift'){
+   const myPts=Math.round(driftState.total+driftState.current*driftState.mult);
+   const diff=myPts-room.otherDrift;
+   $('metricLabel').textContent='漂移 '+(diff>0?'领先':diff<0?'落后':'平局')+' / 好友 '+room.otherDrift;
+   $('position').textContent=String(myPts);
+   if(diff)$('position').classList.add(diff>0?'ahead':'behind');
+   return;
+ }
+ const delta=raceGap(room.history,room.frames);
+ const diff=Math.round(Math.abs(delta));
+ if(delta===null){
    $('metricLabel').textContent='好友赛';
    $('position').textContent='同步中';
  }else{
@@ -1221,6 +1264,7 @@ function advanceDuel(){
    if(cue)audio.play('pass',{...cue,pan:cue.pan*(lookingBack?-1:1),group:'traffic',offset:.42,cooldown:.65});
  }
  room.position(player,elapsed,wing,brakeLights());
+ if(room.setup?.rule==='drift')room.score(driftState.total+driftState.current*driftState.mult);
 }
 
 function garage(){
@@ -1626,7 +1670,7 @@ function step(dt){
    awardSkill('🔋 KERS 满充减冷却',80);
  }
  inputs.boost=elapsed-dt<boost.end&&p.gear===1;
- inputs.draft=hasRivals()?draftFactor(p,rivals):0;
+ inputs.draft=isDuel()?(friendPose&&room.otherFinish===null?draftFactor(p,[friendPose]):0):hasRivals()?draftFactor(p,rivals):0;
  inputs.gripScale=w.grip*tune.grip*um.gripScale*simOut.gripMult;
  inputs.brakeScale=w.brake*tune.brake*um.brakeScale*simOut.brakeMult;
  inputs.dragScale=w.drag*tune.drag*um.dragScale;
@@ -1731,7 +1775,7 @@ function step(dt){
  if(state==='finished')return;
  if(!freeDrive()&&p.s>=total){
    elapsed=crossingTime(p,total,dt);
-   if(isDuel()){player.finish=elapsed;room.finish(elapsed);}
+   if(isDuel()){bankDrift(driftState);player.finish=elapsed;room.finish(elapsed,driftState.total);}
    else finish();
    return;
  }
@@ -2217,6 +2261,7 @@ window.addEventListener('keydown',e=>{
  else if(e.code==='KeyT'&&['race','countdown'].includes(state)){e.preventDefault();cycleDriveMode();}
  else if(e.code==='KeyI'&&['race','countdown'].includes(state)){e.preventDefault();toggleLine();}
  else if(e.code==='Backspace'&&state==='race'){e.preventDefault();triggerRewind();}
+ else if(e.code==='KeyH'&&isDuel()&&state==='race'){e.preventDefault();honkFriend();}
  else if(e.code==='KeyC'&&state==='race')$('camera').click();
  else if(e.code==='KeyB'&&state==='race'){e.preventDefault();useBoost();}
  else if(e.code==='KeyG')toggleGhost();
@@ -2336,6 +2381,8 @@ async function boot(){
  invited();
  if(location.search.includes('qa=1'))window.__qa={
    friend:()=>room?{phase:room.phase,transport:room.transport,error:room.error,host:room.host,round:room.round,setup:room.setup,
+     paint:room.paint,otherPaint:room.otherPaint,wins:{...room.wins},lastEmote:room.lastEmote,
+     localDrift:room.localDrift,otherDrift:room.otherDrift,
      remote:friendPose,visible:friendCar?.object.visible,rtt:room.rtt,mine:room.localFinish,theirs:room.otherFinish}:null,
    state:()=>({state,routeId:onRunway()?'airfield':routeInfo.id,vehicleId:vehicle.id,weatherId,tuneId,boost:boostStatus(),drift:{...driftState},testStats:{...driveStats},s:player.s,lane:player.lane,heading:player.h,speed:player.v,gear:player.gear??1,wing,wingOpen,rank:rank(),total,elapsed,eventType,difficulty,sector,startDistance,gateIndex,rewinds:simState.rewindsLeft,score:skillScore,traceCount:raceTrace.speeds.length,ghostCount:ghostRec?.s.length,kers:simState.kersCharge,gates:[...gates],deadline,runway:onRunway()?{...runwayTrial}:null,radarSpeeds:[...radarSpeeds],splits:[...splits],rivals:rivals.map(r=>({s:r.s,v:r.v,lane:r.lane,finish:r.finish,action:r.racecraft?.action,side:r.racecraft?.side})),viewMode,lookingBack,brakeNow:approach?.brakeNow}),
    advance:(seconds)=>{if(isDuel())return;for(let i=0;i<seconds/PHYSICS_DT;i++)step(PHYSICS_DT);updateHUD();},
