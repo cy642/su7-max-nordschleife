@@ -69,7 +69,7 @@ export function raceGap(local,remote){
 const connectError='连接超时。确认房间码和两端版本，或换用同一个 Wi-Fi 再试。';
 const dropped='与好友的连接已断开，本局不计成绩。';
 export class FriendRoom {
-  constructor({Peer,config,host,code,setup,change,prepare,now=()=>performance.now()}){
+  constructor({Peer,config,relay=null,relayDelay=5500,host,code,setup,change,prepare,now=()=>performance.now()}){
     this.host=host;
     this.code=host?roomCode():parseRoom(code);
     this.setup=host?readSetup(setup):null;
@@ -77,48 +77,80 @@ export class FriendRoom {
     this.prepare=prepare;
     this.now=now;
     this.Peer=Peer;this.config=config;
+    this.relayFactory=relay;
+    this.relayDelay=relayDelay;
     this.phase='connecting';
+    this.transport='p2p';
     this.round=0;
     this.frames=[];
     this.mine=this.theirs=false;
     this.rtt=null;
     this.pings=[];
+    this.outbox=[];
     this.closed=false;
+    this.reconnects=0;
+    this.relayFallbackUsed=false;
     this.localFinish=this.otherFinish=null;
   }
   open(){
     if(!this.code||this.host&&!this.setup)return this.fail('房间设置无效。');
-    this.until=this.now()+18000;
+    this.until=this.now()+22000;
+    this.relayAt=this.host||!this.relayFactory?Infinity:this.now()+this.relayDelay;
     this.timer=setInterval(()=>this.tick(),700);
+    if(this.host&&this.relayFactory)this.openHostRelay();
     try{
       // Explicit IDs avoid the cloud ID lookup over HTTP on Android.
       const id=this.host?'room-'+this.code:'player-'+roomCode()+roomCode();
       const options={secure:true,debug:0};
       if(this.config)options.config=this.config;
       const peer=this.peer=new this.Peer(channel+'-'+id,options);
+      // PeerJS 1.5.5 forcibly tears down open WebRTC DataConnections upon receiving
+      // a signalling LEAVE message when the other side's WebSocket briefly drops.
+      // Guard live direct connections and let our own heartbeat + leave packet decide.
+      if(typeof peer._cleanupPeer==='function'){
+        const origCleanup=peer._cleanupPeer.bind(peer);
+        peer._cleanupPeer=peerId=>{
+          if(this.conn&&!this.conn.isRelay&&this.conn.open&&this.conn.peer===peerId)return;
+          origCleanup(peerId);
+        };
+      }
       peer.on('open',()=>{
-        if(this.closed)return;
+        if(this.closed||this.peer!==peer)return;
+        this.reconnects=0;
         if(this.host){
-          this.phase='waiting';this.until=Infinity;this.change();
-        }else{
+          if(this.phase==='connecting'){this.phase='waiting';this.until=Infinity;this.change();}
+        }else if(!this.relayFallbackUsed){
           this.attach(peer.connect(channel+'-room-'+this.code,{label:channel,serialization:'json',reliable:true}));
         }
       });
       peer.on('connection',conn=>{
-        if(!this.host||this.closed||conn.label!==channel||conn.serialization!=='json'){
-          conn.close();return;
+        if(!this.host||this.closed||this.peer!==peer||conn.label!==channel||conn.serialization!=='json'){
+          conn.close?.();return;
         }
-        if(this.conn){
-          conn.on('error',()=>{});
-          conn.on('open',()=>{conn.send({kind:'full'});setTimeout(()=>conn.close(),500);});
+        // Only reject as full when another player is actually occupying the room.
+        // If still waiting (e.g. stale half-open attempt from a retry), replace it cleanly.
+        if(this.conn&&(this.phase!=='waiting'||this.conn.open)){
+          conn.on?.('error',()=>{});
+          const sendFull=()=>{try{conn.send({kind:'full'});}catch{}setTimeout(()=>conn.close?.(),500);};
+          if(conn.open)sendFull();
+          else conn.on?.('open',sendFull);
           return;
         }
+        if(this.conn)this.detachPending();
         this.attach(conn);
       });
       peer.on('call',call=>call.close());
       peer.on('error',error=>{
-        // A working direct channel is independent of the signalling socket.
-        if(this.closed||this.conn?.open)return;
+        // A working direct or relay channel is independent of the signalling socket.
+        if(this.closed||this.peer!==peer||this.conn?.open)return;
+        if(this.host&&this.standbyRelay?.open){
+          if(this.phase==='connecting'){this.phase='waiting';this.until=Infinity;this.change();}
+          return;
+        }
+        if(!this.host&&this.relayFactory&&!this.relayFallbackUsed&&
+          ['peer-unavailable','network','server-error','socket-error','socket-closed','webrtc'].includes(error?.type)){
+          this.switchToRelay();return;
+        }
         const messages={
           'peer-unavailable':'找不到房间，请核对房间码，并确认房主仍在等待。',
           'unavailable-id':'房间码已被占用，请重新建房。',
@@ -127,26 +159,167 @@ export class FriendRoom {
         };
         this.fail(messages[error.type]||connectError);
       });
-      peer.on('disconnected',()=>{if(!this.conn?.open)this.fail(connectError);});
-    }catch{this.fail('此设备无法建立联机连接，请换用新版浏览器。');}
+      peer.on('disconnected',()=>{
+        if(this.closed||this.peer!==peer||this.conn?.open)return;
+        // Switching to WeChat/QQ to share the invite code can pause the WS heartbeat.
+        // Try reconnecting automatically before giving up.
+        if(this.phase==='waiting'&&typeof peer.reconnect==='function'&&!peer.destroyed&&this.reconnects<6){
+          this.reconnects++;
+          setTimeout(()=>{
+            if(!this.closed&&this.peer===peer&&!this.conn?.open&&peer.disconnected&&!peer.destroyed){
+              try{peer.reconnect();}catch{}
+            }
+          },600*this.reconnects);
+          return;
+        }
+        if(this.host&&this.standbyRelay?.open)return;
+        if(!this.host&&this.relayFactory&&!this.relayFallbackUsed){this.switchToRelay();return;}
+        this.fail(connectError);
+      });
+    }catch{
+      if(this.host&&this.standbyRelay?.open)return;
+      if(!this.host&&this.relayFactory&&!this.relayFallbackUsed){this.switchToRelay();return;}
+      this.fail('此设备无法建立联机连接，请换用新版浏览器。');
+    }
+  }
+  resume(){
+    if(this.closed||this.isConnOpen())return;
+    if(this.peer?.disconnected&&!this.peer.destroyed&&typeof this.peer.reconnect==='function'){
+      try{this.peer.reconnect();}catch{}
+    }
+    if(this.host&&this.phase==='waiting'&&this.relayFactory&&!this.standbyRelay&&!this.conn){
+      this.openHostRelay();
+    }
+  }
+  openHostRelay(){
+    try{
+      const r=this.standbyRelay=this.relayFactory({host:true,code:this.code});
+      r.on('open',()=>{
+        if(this.closed||this.standbyRelay!==r)return;
+        if(this.phase==='connecting'){this.phase='waiting';this.until=Infinity;this.change();}
+      });
+      r.on('data',packet=>{
+        if(this.closed)return;
+        if(this.conn===r){this.receive(packet);return;}
+        if(packet?.kind==='relay-join'&&this.phase==='waiting'&&(!this.conn||!this.conn.open)){
+          if(this.conn)this.detachPending();
+          this.standbyRelay=null;
+          this.attachRelay(r,true);
+          return;
+        }
+        if(packet?.kind==='relay-join'&&this.phase!=='waiting'){
+          try{r.send({kind:'full'});}catch{}
+        }
+      });
+      r.on('error',()=>{if(this.standbyRelay===r)this.standbyRelay=null;});
+      r.on('close',()=>{if(this.standbyRelay===r)this.standbyRelay=null;});
+    }catch{}
+  }
+  switchToRelay(){
+    if(this.closed||this.relayFallbackUsed||!this.relayFactory||this.conn?.open)return;
+    this.relayFallbackUsed=true;
+    this.relayAt=Infinity;
+    this.detachPending();
+    const oldPeer=this.peer;this.peer=null;
+    try{oldPeer?.destroy();}catch{}
+    this.until=this.now()+18000;
+    try{
+      const r=this.relayFactory({host:false,code:this.code});
+      this.attachRelay(r,false);
+    }catch{this.fail(connectError);}
+  }
+  attachRelay(r,alreadyOpen){
+    this.conn=r;
+    this.transport='relay';
+    this.outbox=[];
+    this.until=this.now()+18000;
+    if(this.host&&this.peer){const oldPeer=this.peer;this.peer=null;try{oldPeer.destroy();}catch{}}
+    const onReady=()=>{
+      if(this.closed||this.conn!==r)return;
+      this.lastHeard=this.now();
+      this.flushOutbox();
+      if(this.host){
+        this.send('offer',{setup:this.setup});
+        this.ping();
+      }else{
+        this.send('relay-join');
+      }
+    };
+    if(!alreadyOpen)r.on('data',packet=>{if(this.conn===r)this.receive(packet);});
+    r.on('close',()=>{if(this.conn===r)this.fail(this.phase==='connecting'?connectError:dropped);});
+    r.on('error',()=>{if(this.conn===r)this.fail(this.phase==='connecting'?connectError:dropped);});
+    if(alreadyOpen||r.open)onReady();
+    else r.on('open',onReady);
+  }
+  detachPending(){
+    const old=this.conn;
+    this.conn=null;
+    this.outbox=[];
+    if(!old)return;
+    try{old.close?.();}catch{}
+  }
+  isConnOpen(c=this.conn){
+    return Boolean(c&&(c.open||c.dataChannel?.readyState==='open'));
+  }
+  flushOutbox(){
+    if(!this.outbox.length||!this.isConnOpen())return;
+    const pending=this.outbox;this.outbox=[];
+    for(const item of pending){
+      if(!this.send(item.kind,item.fields))return;
+    }
   }
   attach(conn){
     if(!conn)return this.fail(connectError);
     this.conn=conn;
+    this.transport='p2p';
+    this.outbox=[];
     this.until=this.now()+20000;
-    conn.on('open',()=>{
-      if(this.closed)return;
+    let opened=false;
+    const onOpen=()=>{
+      if(opened||this.closed||this.conn!==conn)return;
+      opened=true;
+      this.relayAt=Infinity;
       this.lastHeard=this.now();
+      this.flushOutbox();
       if(this.host)this.send('offer',{setup:this.setup});
       this.ping();
+    };
+    const onBroken=isError=>{
+      if(this.closed||this.conn!==conn)return;
+      // While host is still waiting (before reaching lobby), a failed incoming attempt
+      // should not destroy the room; clear the failed link and keep waiting for retry.
+      if(this.host&&this.phase==='waiting'){
+        this.conn=null;this.outbox=[];this.until=Infinity;
+        try{conn.close?.();}catch{}
+        return;
+      }
+      if(!this.host&&this.phase==='connecting'&&this.relayFactory&&!this.relayFallbackUsed){
+        this.switchToRelay();return;
+      }
+      this.fail(this.phase==='connecting'?connectError:dropped);
+    };
+    conn.on('open',onOpen);
+    conn.on('data',packet=>{
+      if(this.conn!==conn)return;
+      if(!opened&&this.isConnOpen(conn))onOpen();
+      this.receive(packet);
     });
-    conn.on('data',packet=>this.receive(packet));
-    conn.on('close',()=>this.fail(this.phase==='connecting'?connectError:dropped));
-    conn.on('error',()=>this.fail(dropped));
+    conn.on('close',()=>onBroken(false));
+    conn.on('error',()=>onBroken(true));
+    if(this.isConnOpen(conn))onOpen();
   }
   send(kind,fields={}){
     if(this.closed)return false;
-    if(!this.conn?.open){this.fail(dropped);return false;}
+    if(!this.conn){this.fail(dropped);return false;}
+    if(!this.isConnOpen()){
+      // During initial handshake, incoming data can beat the local open flag by a few ms.
+      // Buffer handshake replies until open instead of tearing down the room immediately.
+      if(this.phase==='connecting'||this.phase==='waiting'){
+        if(this.outbox.length<12)this.outbox.push({kind,fields});
+        return true;
+      }
+      this.fail(dropped);return false;
+    }
     try{this.conn.send({kind,round:this.round,...fields});return true;}
     catch{this.fail(dropped);return false;}
   }
@@ -158,10 +331,14 @@ export class FriendRoom {
   tick(){
     if(this.closed)return;
     const now=this.now();
+    if(!this.host&&this.phase==='connecting'&&!this.isConnOpen()&&now>=this.relayAt){
+      this.switchToRelay();return;
+    }
     if(now>this.until)return this.fail(this.phase==='loading'?'赛道加载超时，请重新建房。':connectError);
-    if(!this.conn?.open)return;
-    if(now-this.lastHeard>(this.phase==='loading'?35000:14000))return this.fail(dropped);
-    this.ping();
+    if(!this.isConnOpen())return;
+    if(this.lastHeard!=null&&now-this.lastHeard>(this.phase==='loading'?35000:14000))return this.fail(dropped);
+    if(this.transport==='relay'&&this.phase==='connecting'&&!this.host)this.send('relay-join');
+    else this.ping();
     if(this.phase==='racing'&&this.host&&this.deadline&&now>=this.deadline)this.settle();
   }
   receive(m){
@@ -187,9 +364,19 @@ export class FriendRoom {
       this.setup=readSetup(m.setup);
       if(!this.setup)return this.fail('赛道或车型不兼容，请更新后再试。');
       if(!this.send('hello'))return;
-      this.phase='lobby';this.until=Infinity;this.change();return;
+      this.phase='lobby';this.until=Infinity;this.relayAt=Infinity;this.change();return;
+    }
+    if(this.host&&m.kind==='relay-join'&&this.phase==='waiting'){
+      this.send('offer',{setup:this.setup});
+      this.ping();
+      return;
     }
     if(this.host&&m.kind==='hello'&&this.phase==='waiting'){
+      // Direct P2P succeeded; release idle standby relay.
+      if(this.standbyRelay&&this.standbyRelay!==this.conn){
+        try{this.standbyRelay.close();}catch{}
+        this.standbyRelay=null;
+      }
       this.phase='lobby';this.until=Infinity;this.change();return;
     }
     if(m.round!==this.round)return;
@@ -322,10 +509,16 @@ export class FriendRoom {
   }
   close(notify=true){
     if(this.closed)return;
-    if(notify&&this.conn?.open&&!this.send('leave'))return;
+    if(notify&&this.isConnOpen()&&!this.send('leave'))return;
     this.closed=true;clearInterval(this.timer);
-    const release=()=>this.peer?.destroy();
-    if(notify&&this.conn?.open)setTimeout(release,100);
+    const standby=this.standbyRelay;this.standbyRelay=null;
+    const conn=this.conn;
+    const release=()=>{
+      try{standby?.close();}catch{}
+      if(conn?.isRelay)try{conn.close();}catch{}
+      try{this.peer?.destroy();}catch{}
+    };
+    if(notify&&this.isConnOpen())setTimeout(release,100);
     else release();
   }
 }

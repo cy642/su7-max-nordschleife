@@ -1,5 +1,6 @@
-import {Peer,util as peerUtil} from 'peerjs';
+import {Peer} from 'peerjs';
 import {FriendRoom,gridLane,parseRoom,raceGap} from './friend-room.mjs';
+import {createMqttRelay} from './ws-relay.mjs';
 import {friendScreens} from './friend-screens.js';
 import {createFriendCar} from './friend-car.js';
 import {createAirfieldScene,placeOnRunway} from './airfield.js';
@@ -1094,12 +1095,24 @@ function invited(){
 window.addEventListener('hashchange',invited);
 function connectFriend(host,code,setup){
  if(room||state!=='friends')return;
- dialog(host?'正在创建房间…':'正在连接好友…','<p>请保持游戏在前台。</p>',[['取消连接',leaveFriends]]);
- const defaults=peerUtil.defaultConfig;
- const config={...defaults,iceServers:[...defaults.iceServers,{urls:'stun:stun.cloudflare.com:3478'}]};
- const session=room=new FriendRoom({Peer,config,host,code,setup,prepare:prepareDuel,
+ dialog(host?'正在创建房间…':'正在连接好友…','<p>正在建立连接（优先直连，受限网络自动切换中继），请保持游戏在前台。</p>',[['取消连接',leaveFriends]]);
+ // PeerJS's built-in eu-0/us-0 TURN servers are offline (NXDOMAIN), which caused ICE stalls.
+ // Use live domestic-first STUN servers for P2P, backed by automatic WSS relay fallback.
+ const config={
+   iceServers:[
+     {urls:'stun:stun.chat.bilibili.com:3478'},
+     {urls:'stun:stun.cloudflare.com:3478'},
+     {urls:'stun:stun.voip.blackberry.com:3478'},
+     {urls:'stun:stun.nextcloud.com:443'},
+     {urls:'stun:stun.l.google.com:19302'}
+   ],
+   sdpSemantics:'unified-plan'
+ };
+ const forceRelay=location.search.includes('relay=1');
+ const session=room=new FriendRoom({Peer,config,relay:createMqttRelay,relayDelay:forceRelay?0:5500,host,code,setup,prepare:prepareDuel,
    change:()=>{if(room===session)showRoom();}});
  session.open();
+ if(forceRelay&&!host)session.switchToRelay();
 }
 function showRoom(){
  if(room.phase!=='racing'||room.localFinish!==null)clearInterval(duelTimer);
@@ -1178,7 +1191,7 @@ function leaveFriends(){
 function duelHUD(){
  const delta=raceGap(room.history,room.frames);
  const diff=Math.round(Math.abs(delta));
- $('clockLabel').textContent='用时 · '+(room.rtt??'—')+' ms';
+ $('clockLabel').textContent=(room.transport==='relay'?'中继 · ':'直连 · ')+(room.rtt??'—')+' ms';
  if(room.otherFinish!==null){
    $('metricLabel').textContent='完赛倒计时';
    $('position').textContent=Math.max(0,Math.ceil((room.deadline-performance.now())/1000))+' s';
@@ -2287,7 +2300,7 @@ gameCanvas.addEventListener('wheel',e=>{
  }
 },{passive:false});
 
-document.addEventListener('visibilitychange',()=>{audio.background(document.hidden);if(document.hidden){resetKeys();if(!isDuel()&&(state==='race'||state==='countdown'))pause();}rafTime=0;});
+document.addEventListener('visibilitychange',()=>{audio.background(document.hidden);if(document.hidden){resetKeys();if(!isDuel()&&(state==='race'||state==='countdown'))pause();}else{room?.resume();}rafTime=0;});
 window.addEventListener('blur',()=>{audio.quiet();resetKeys();if(!isDuel()&&(state==='race'||state==='countdown'))pause();});
 
 async function boot(){
@@ -2322,7 +2335,7 @@ async function boot(){
  updateGarage();showWing();garage();paintDaily();paintCareerBtn();paintProgressionUI();paintDriveMode();paintLineToggle();frame(performance.now());
  invited();
  if(location.search.includes('qa=1'))window.__qa={
-   friend:()=>room?{phase:room.phase,error:room.error,host:room.host,round:room.round,setup:room.setup,
+   friend:()=>room?{phase:room.phase,transport:room.transport,error:room.error,host:room.host,round:room.round,setup:room.setup,
      remote:friendPose,visible:friendCar?.object.visible,rtt:room.rtt,mine:room.localFinish,theirs:room.otherFinish}:null,
    state:()=>({state,routeId:onRunway()?'airfield':routeInfo.id,vehicleId:vehicle.id,weatherId,tuneId,boost:boostStatus(),drift:{...driftState},testStats:{...driveStats},s:player.s,lane:player.lane,heading:player.h,speed:player.v,gear:player.gear??1,wing,wingOpen,rank:rank(),total,elapsed,eventType,difficulty,sector,startDistance,gateIndex,rewinds:simState.rewindsLeft,score:skillScore,traceCount:raceTrace.speeds.length,ghostCount:ghostRec?.s.length,kers:simState.kersCharge,gates:[...gates],deadline,runway:onRunway()?{...runwayTrial}:null,radarSpeeds:[...radarSpeeds],splits:[...splits],rivals:rivals.map(r=>({s:r.s,v:r.v,lane:r.lane,finish:r.finish,action:r.racecraft?.action,side:r.racecraft?.side})),viewMode,lookingBack,brakeNow:approach?.brakeNow}),
    advance:(seconds)=>{if(isDuel())return;for(let i=0;i<seconds/PHYSICS_DT;i++)step(PHYSICS_DT);updateHUD();},

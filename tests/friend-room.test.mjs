@@ -454,3 +454,164 @@ test('an unresponsive peer stops a race without awarding a finish', t => {
     assert.equal(room.otherFinish, null);
   }
 });
+
+test('incoming offer arriving before local conn.open buffers hello instead of dropping', t => {
+  let now = 1000;
+  const sent = [];
+  const conn = Object.assign(new EventEmitter(), {
+    open: false, label: 'nordrun-duel-1', serialization: 'json',
+    send(pkt) { assert.ok(this.open, 'must not send before open'); sent.push(pkt); },
+    close() {}
+  });
+  class Peer extends EventEmitter {
+    connect() { return conn; }
+    destroy() {}
+  }
+  const guest = new FriendRoom({Peer, host:false, code:'ABCDEF23', change(){}, now:()=>now});
+  t.after(() => guest.close(false));
+  guest.open();
+  guest.peer.emit('open');
+  // Simulate DataChannel delivering host offer a few ms before PeerJS flips conn.open
+  conn.emit('data', {kind:'offer', round:0, setup});
+  assert.equal(guest.phase, 'lobby');
+  assert.equal(guest.closed, false);
+  assert.equal(sent.length, 0);
+  conn.open = true;
+  conn.emit('open');
+  assert.ok(sent.some(p => p.kind === 'hello'), 'buffered hello flushes on open');
+});
+
+test('waiting host survives a failed join attempt and accepts a retry instead of closing', t => {
+  let now = 1000;
+  const sent = [];
+  class Peer extends EventEmitter { destroy() {} }
+  const host = new FriendRoom({Peer, host:true, setup, change(){}, now:()=>now});
+  t.after(() => host.close(false));
+  host.open();
+  host.peer.emit('open');
+  assert.equal(host.phase, 'waiting');
+
+  // First attempt fails ICE before opening
+  const badConn = Object.assign(new EventEmitter(), {
+    open: false, label: 'nordrun-duel-1', serialization: 'json', send() {}, close() {}
+  });
+  host.peer.emit('connection', badConn);
+  badConn.emit('error', new Error('NegotiationFailed'));
+  assert.equal(host.phase, 'waiting', 'host must stay waiting after failed join attempt');
+  assert.equal(host.closed, false);
+
+  // Second attempt succeeds
+  const goodConn = Object.assign(new EventEmitter(), {
+    open: false, label: 'nordrun-duel-1', serialization: 'json',
+    send(pkt) { sent.push(pkt); }, close() {}
+  });
+  host.peer.emit('connection', goodConn);
+  goodConn.open = true;
+  goodConn.emit('open');
+  goodConn.emit('data', {kind:'hello', round:0});
+  assert.equal(host.phase, 'lobby');
+  assert.ok(sent.some(p => p.kind === 'offer'));
+});
+
+test('signalling disconnect while waiting triggers reconnect and LEAVE never kills open P2P', t => {
+  let now = 1000, reconnected = 0, cleaned = 0;
+  class Peer extends EventEmitter {
+    constructor() { super(); this.disconnected = false; this.destroyed = false; }
+    reconnect() { reconnected++; }
+    _cleanupPeer() { cleaned++; }
+    destroy() { this.destroyed = true; }
+  }
+  const host = new FriendRoom({Peer, host:true, setup, change(){}, now:()=>now});
+  t.after(() => host.close(false));
+  host.open();
+  host.peer.emit('open');
+
+  // Host briefly backgrounds app to share room code -> signalling drops
+  host.peer.disconnected = true;
+  host.peer.emit('disconnected');
+  assert.equal(host.phase, 'waiting');
+  assert.equal(host.closed, false);
+  host.resume();
+  assert.equal(reconnected, 1);
+
+  // Once P2P channel is open, PeerJS signalling LEAVE must not tear it down
+  const conn = Object.assign(new EventEmitter(), {
+    open: true, peer: 'guest-peer', label: 'nordrun-duel-1', serialization: 'json',
+    send() {}, close() {}
+  });
+  host.peer.emit('connection', conn);
+  host.peer._cleanupPeer('guest-peer');
+  assert.equal(cleaned, 0, 'open P2P connection must be protected from signalling LEAVE');
+});
+
+test('automatic WSS relay fallback completes handshake and race when P2P ICE fails', t => {
+  let now = 1000;
+  const relays = {}, queue = [];
+  function flush(ms = 100) {
+    const end = now + ms;
+    while (queue.length && queue[0].at <= end) {
+      const {at, deliver} = queue.shift();
+      now = at;
+      deliver();
+    }
+    now = end;
+  }
+  function makeRelay({host, code}) {
+    const r = Object.assign(new EventEmitter(), {
+      open: true, isRelay: true, host, code,
+      send(pkt) {
+        const data = JSON.stringify(pkt);
+        queue.push({at: now + 20, deliver: () => {
+          const other = relays[host ? 'guest' : 'host'];
+          if (other?.open) other.emit('data', JSON.parse(data));
+        }});
+      },
+      close() { this.open = false; }
+    });
+    relays[host ? 'host' : 'guest'] = r;
+    return r;
+  }
+  class BrokenP2P extends EventEmitter {
+    connect() {
+      const c = Object.assign(new EventEmitter(), {open:false, send(){}, close(){}});
+      this._c = c;
+      return c;
+    }
+    destroy() {}
+  }
+  const prepared = [];
+  const host = new FriendRoom({
+    Peer: BrokenP2P, relay: makeRelay, host: true, setup,
+    prepare: s => prepared.push(s), change() {}, now: () => now
+  });
+  const guest = new FriendRoom({
+    Peer: BrokenP2P, relay: makeRelay, relayDelay: 5000, host: false, code: host.code,
+    prepare: s => prepared.push(s), change() {}, now: () => now + 5000
+  });
+  t.after(() => { host.close(false); guest.close(false); });
+
+  host.open();
+  host.peer.emit('open');
+  assert.equal(host.phase, 'waiting');
+
+  guest.open();
+  guest.peer.emit('open');
+  // Simulate P2P ICE negotiation failure on guest
+  guest.peer._c.emit('error', new Error('NegotiationFailed'));
+  flush(100);
+
+  assert.equal(guest.transport, 'relay');
+  assert.equal(host.transport, 'relay');
+  assert.equal(host.phase, 'lobby');
+  assert.equal(guest.phase, 'lobby');
+  assert.deepEqual(guest.setup, setup);
+
+  // Ready & race over relay
+  guest.ready();
+  flush(50);
+  host.ready();
+  flush(200);
+  assert.equal(host.phase, 'racing');
+  assert.equal(guest.phase, 'racing');
+  assert.equal(prepared.length, 2);
+});

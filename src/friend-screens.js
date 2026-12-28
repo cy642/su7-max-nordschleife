@@ -6,7 +6,7 @@ import {parseRoom} from './friend-room.mjs';
 const $=id=>document.getElementById(id);
 const inviteRoot='https://cy642.github.io/su7-max-nordschleife/?v=3.3#room=';
 const rules='<p class="duelRules">双方使用同款原厂车，互不碰撞。禁用回溯与改装，不计入个人纪录。先冲线后，对方还有 30 秒完赛。</p>';
-const privacy='<p class="duelNote">通过 PeerJS 建立连接。直连时好友可能看到你的公网 IP，请只和信任的朋友分享房间码。</p>';
+const privacy='<p class="duelNote">优先 P2P 直连，受限网络自动切换加密中继。直连时好友可能看到你的公网 IP，请只和信任的朋友分享房间码。</p>';
 const back='返回车库';
 function course(setup){
   const r=ROUTES[setup.route],long=setup.mode==='full';
