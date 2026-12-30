@@ -9,7 +9,7 @@ const TELEMETRY = new Set(['pose', 'ai', 'score']);
 const EPHEMERAL = new Set([...TELEMETRY, 'frame', 'ping', 'pong']);
 // MQTT QoS 0 may lose a control message even if the socket stays open.
 // Confirm ordered state transitions per peer; never replay old telemetry.
-const CONTROL = new Set(['offer','hello','setup','roster','ready','load','loaded','go','finish','result']);
+const CONTROL = new Set(['offer','hello','setup','roster','ready','load','loaded','go','finish','result','shortcut','duel-use','duel-event']);
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
@@ -265,6 +265,17 @@ export class MqttRelayConn {
     if (!env || typeof env !== 'object' || typeof env.f !== 'string' || env.f === this.sid) return;
     if (!env.d || typeof env.d !== 'object') return;
     if (env.t && env.t !== '*' && env.t !== this.sid) return;
+    // Route checks never allocate a driver slot or bind a remote peer.
+    if (env.d.kind === 'route-check') {
+      if (this.host && this.subscribed && Number.isFinite(env.d.at)) {
+        this.sendTo(env.f, {kind:'route-reply', at:env.d.at});
+      }
+      return;
+    }
+    if (env.d.kind === 'route-reply') {
+      if (!this.host && env.t === this.sid) this.emit('route-reply', env.d.at);
+      return;
+    }
     if (env.d.kind === 'frame') {
       if (this.host || env.f !== this.peerSid || !Array.isArray(env.d.items)) return;
       for (const item of env.d.items.slice(0, 9)) {
@@ -430,6 +441,100 @@ export class MqttRelayConn {
   }
 }
 
+// The host listens on both existing services. A guest measures end-to-end
+// round trips to this specific room, then sends a single join on the winner.
+// Only the selected socket carries that guest's driving data.
+class RoomRoutes {
+  constructor(opts, brokers) {
+    this.listeners = new Map();
+    this.routes = [];
+    this.timers = [];
+    this.isRelay = true;
+    this.open = this.closed = false;
+    const {host} = opts;
+    for (const url of brokers) {
+      const link = new MqttRelayConn({...opts, brokers:[url]});
+      const route = {link, probes:new Set(), samples:[]};
+      this.routes.push(route);
+      link.on('open', () => {
+        if (this.closed || this.winner) return;
+        if (host) {
+          if (!this.open) { this.open = true; this.emit('open'); }
+          return;
+        }
+        const probe = () => {
+          if (this.closed || this.winner || !link.subscribed) return;
+          const at = performance.now();
+          route.probes.add(at);
+          link.sendTo('*', {kind:'route-check', at});
+        };
+        probe();
+        this.later(probe, 150);
+        this.later(probe, 300);
+        // Legacy rooms do not answer route checks. Fall back to the first
+        // reachable service rather than waiting out the connection timeout.
+        this.later(() => this.choose(), 3200);
+      });
+      if (host) link.on('connection', conn => this.emit('connection', conn));
+      else {
+        link.on('data', m => { if (link === this.winner) this.emit('data', m); });
+        link.on('route-reply', at => {
+          if (this.closed || this.winner || !route.probes.delete(at)) return;
+          const ms = performance.now() - at;
+          route.samples.push(ms);
+          if (!this.answered) {
+            this.answered = true;
+            this.later(() => this.choose(), Math.min(1600, Math.max(450, ms + 450)));
+          }
+          if (this.routes.every(r => r.link.closed || r.samples.length === 3)) this.choose();
+        });
+      }
+      const lost = () => {
+        if (this.closed) return;
+        if (link === this.winner || this.routes.every(r => r.link.closed)) {
+          this.close(); this.emit('error', new Error('relay unavailable'));
+        }
+      };
+      link.on('error', lost);
+      link.on('close', lost);
+    }
+  }
+  on(kind, fn) {
+    if (!this.listeners.has(kind)) this.listeners.set(kind, []);
+    this.listeners.get(kind).push(fn);
+    return this;
+  }
+  emit(kind, arg) {
+    for (const fn of this.listeners.get(kind) || []) fn(arg);
+  }
+  later(fn, ms) { this.timers.push(setTimeout(fn, ms)); }
+  clear() { for (const id of this.timers) clearTimeout(id); this.timers.length = 0; }
+  choose() {
+    if (this.winner || this.closed) return;
+    const score = r => {
+      const arr = [...r.samples].sort((a,b) => a-b);
+      return arr.length ? arr[Math.floor(arr.length/2)] + (3-arr.length)*50 : Infinity;
+    };
+    const available = this.routes.filter(r => r.link.subscribed).sort((a,b) => score(a)-score(b));
+    if (!available.length) return;
+    this.winner = available[0].link;
+    this.clear();
+    for (const {link} of this.routes) if (link !== this.winner) link.close();
+    this.open = true;
+    this.emit('open');
+  }
+  get bufferSize() { return this.winner?.bufferSize || 0; }
+  send(packet) { this.winner.send(packet); }
+  close() {
+    if (this.closed) return;
+    this.closed = true; this.open = false;
+    this.clear();
+    for (const {link} of this.routes) link.close();
+    this.emit('close');
+  }
+}
+
 export function createMqttRelay(opts) {
-  return new MqttRelayConn(opts);
+  const brokers = opts.brokers || BROKERS;
+  return brokers.length > 1 ? new RoomRoutes(opts, brokers) : new MqttRelayConn(opts);
 }

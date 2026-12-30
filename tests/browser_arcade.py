@@ -1,0 +1,152 @@
+"""Opt-in two-browser checks. Uses the real room services with temporary codes."""
+import os
+from pathlib import Path
+import argparse
+from playwright.sync_api import sync_playwright
+
+
+def run(mode, rule):
+    url = os.environ.get('GAME_URL') or (Path.cwd()/'index.html').as_uri()
+    url += ('&' if '?' in url else '?') + 'qa=1&route=cyber'
+    errors = []
+    with sync_playwright() as pw:
+        px = os.environ.get('NORDRUN_TEST_PROXY')
+        browser = pw.chromium.launch(
+            headless=True, channel='chromium', proxy={'server': px} if px else None,
+            args=['--enable-gpu', '--use-angle=d3d11', '--enable-unsafe-swiftshader',
+                  '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+                  '--disable-backgrounding-occluded-windows'])
+        host = browser.new_page(viewport={'width': 960, 'height': 460})
+        guest = browser.new_page(viewport={'width': 780, 'height': 365}, has_touch=True)
+        drivers = [host, guest]
+
+        def shot(page, label):
+            path = os.environ.get('NORDRUN_SHOTS')
+            if path:
+                page.screenshot(path=Path(path)/(mode+'-'+rule+'-'+label+'.jpg'), quality=90)
+
+        def report(label):
+            for p in drivers:
+                print(label, p.evaluate("""()=>{
+                  const f=__qa.friend(),s=__qa.state();
+                  return [s.state,f?.phase,f?.error,f?.transport,f?.network,f?.rtt,
+                    Math.round(s.s),f?.play?.seq,f?.play?.cars.map(c=>[c.item,c.hits,c.uses])];
+                }"""), flush=True)
+        try:
+            for p in drivers:
+                p.set_default_timeout(55000)
+                p.on('pageerror', lambda e: errors.append(str(e)))
+                p.add_init_script("localStorage.setItem('nordrun.quality','smooth')")
+                if mode == 'shortcut':
+                    # Deny PeerJS signalling, but allow both WebRTC and the relay.
+                    p.add_init_script("""window.RTCPeerConnection=class extends RTCPeerConnection{
+                      createDataChannel(label,opts){
+                        const dc=super.createDataChannel(label,opts);
+                        if(label==='nordrun-fast')window.testDirect=dc;
+                        return dc;
+                      }
+                    };
+                    window.WebSocket=class extends WebSocket{
+                      constructor(url,...args){
+                        if(new URL(url).hostname.endsWith('peerjs.com'))throw new Error('no signalling');
+                        super(url,...args);
+                      }
+                    };""")
+                if mode == 'relay':
+                    p.add_init_script("""window.RTCPeerConnection=class extends RTCPeerConnection{
+                      setRemoteDescription(d){window.rtcTried=true;return super.setRemoteDescription(d);}
+                      setLocalDescription(d){window.rtcTried=true;return super.setLocalDescription(d);}
+                    };""")
+                p.goto(url)
+                p.wait_for_function('!!window.__qa')
+                p.locator('#friendsBtn').click()
+                if mode == 'relay':
+                    p.locator('#relayOnly').check()
+            host.locator('[data-duel-rule="'+rule+'"]').click()
+            assert host.locator('#hostAiPick').is_disabled()
+            assert host.locator('[data-duel-max="2"]').is_disabled()
+            shot(host, 'room')
+            host.locator('#primary').click()
+            code = host.locator('#roomCode').inner_text()
+            guest.locator('#joinTab').click()
+            guest.locator('#roomInput').fill(code)
+            guest.locator('#primary').click()
+            for p in drivers:
+                p.wait_for_function("__qa.friend()?.phase==='lobby'")
+                assert p.evaluate('__qa.friend().setup.rule') == rule
+                assert p.evaluate('__qa.friend().aiCount') == 0
+            report('lobby')
+            if mode == 'shortcut':
+                for p in drivers:
+                    p.wait_for_function("__qa.friend().network.label==='直连加速'",timeout=20000)
+                    assert p.evaluate('__qa.friend().transport') == 'relay'
+            for p in drivers:
+                p.locator('#primary').click()
+            for p in drivers:
+                p.wait_for_function("__qa.state().state==='race'")
+                p.keyboard.down('w')
+            report('race')
+            if rule == 'items':
+                host.wait_for_function('__qa.state().s>22')
+                shot(host,'gate')
+                for p in drivers:
+                    p.wait_for_function('__qa.friend().play.cars.every(c=>c.next>0)')
+                report('pickup')
+                assert guest.evaluate('__qa.friend().play.cars[1].item') == 'shield'
+                host.keyboard.press('e')
+                guest.wait_for_function('__qa.friend().play.cars[1].incoming>0')
+                guest.locator('#boostControl').tap()
+                shot(guest,'shield')
+                for p in drivers:
+                    p.wait_for_function('__qa.friend().play.cars[1].incoming===0 && __qa.friend().play.cars[1].uses===1')
+                    assert p.evaluate('__qa.friend().play.cars[1].slow') == 0
+                    assert p.evaluate('__qa.friend().play.cars[0].hits') == 0
+                for p in drivers:
+                    p.wait_for_function('__qa.friend().play.cars[1].item==="pulse"')
+                guest.locator('#boostControl').tap()
+                for p in drivers:
+                    p.wait_for_function('__qa.friend().play.cars[1].hits===1')
+            else:
+                host.wait_for_function('__qa.state().speed>22')
+                host.keyboard.down('d')
+                host.wait_for_function('__qa.state().lane>0.35', polling=12)
+                host.keyboard.up('d')
+                for p in drivers:
+                    p.wait_for_function('__qa.friend().play.contactAt>0',timeout=5000)
+                guest.locator('#boostControl').tap()
+                for p in drivers:
+                    p.wait_for_function('__qa.friend().play.cars[1].uses===1')
+                shot(guest,'dash')
+            report('powers')
+            for p in drivers:
+                assert p.evaluate('__qa.friend().remote.s>0')
+                if mode == 'relay':
+                    assert not p.evaluate('!!window.rtcTried')
+            if mode == 'shortcut':
+                host.evaluate('window.testDirect.close()')
+                for p in drivers:
+                    p.wait_for_function("__qa.friend().network.label==='中继'")
+                    before = p.evaluate('__qa.friend().remote.s')
+                    p.wait_for_function('s=>__qa.friend().remote.s>s+70', arg=before, timeout=10000)
+                report('restored relay')
+            host.keyboard.press('Escape')
+            host.keyboard.press('Escape')
+            guest.wait_for_function("__qa.friend()?.phase==='error'")
+            guest.locator('#secondary').click()
+            assert not errors, errors
+            print(mode, rule, 'PASS', flush=True)
+        except Exception:
+            print('Page errors',errors,flush=True)
+            report('failure')
+            shot(host, 'fail-host')
+            shot(guest, 'fail-guest')
+            raise
+        finally:
+            browser.close()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('mode', choices=['auto', 'relay', 'shortcut'])
+    parser.add_argument('rule', choices=['items', 'bumper'])
+    run(**vars(parser.parse_args()))

@@ -1,3 +1,4 @@
+import {isArcade,newPlay,usePower,applyEvent,advancePlay} from './duel-play.mjs';
 import {ROUTES} from './routes.mjs';
 import {VEHICLES} from './vehicles.mjs';
 import {WEATHERS} from './weather.mjs';
@@ -34,11 +35,12 @@ export function readSetup(data){
   if(![route,vehicle,weather,mode].every(x=>typeof x==='string')||
     !Object.hasOwn(ROUTES,route)||!Object.hasOwn(VEHICLES,vehicle)||!Object.hasOwn(WEATHERS,weather)||
     !['sprint','full'].includes(mode))return null;
-  if(rule!==undefined&&(typeof rule!=='string'||!['race','drift'].includes(rule)))return null;
+  if(rule!==undefined&&(typeof rule!=='string'||!['race','drift','bumper','items'].includes(rule)))return null;
   if(maxPlayers!==undefined&&(!Number.isInteger(maxPlayers)||maxPlayers<2||maxPlayers>4))return null;
   if(ai!==undefined&&ai!==''&&(typeof ai!=='string'||!AI_TIERS.includes(ai)))return null;
+  if(isArcade(rule)&&(maxPlayers>2||ai))return null;
   const out={route,vehicle,weather,mode};
-  if(rule==='drift')out.rule='drift';
+  if(rule==='drift'||isArcade(rule))out.rule=rule;
   if(maxPlayers&&maxPlayers>2)out.maxPlayers=maxPlayers;
   if(ai&&rule!=='drift')out.ai=ai;
   return out;
@@ -126,7 +128,7 @@ const serviceError='直连和中继都未能建立，请检查网络后重新建
 const dropped='与好友的连接已断开，本局不计成绩。';
 
 export class FriendRoom {
-  constructor({Peer,config,relay=null,relayDelay=5500,host,code,setup,paint=null,name='',change,prepare,onEvent=null,now=()=>performance.now()}){
+  constructor({Peer,config,direct=null,relay=null,relayDelay=5500,host,code,setup,paint=null,name='',change,prepare,onEvent=null,now=()=>performance.now()}){
     this.host=host;
     this.slot=host?0:1;
     this.code=host?roomCode():parseRoom(code);
@@ -139,6 +141,8 @@ export class FriendRoom {
     this.now=now;
     this.Peer=Peer;this.config=config;
     this.relayFactory=relay;
+    this.direct=direct;
+    this.play=null;this.fast=null;
     this.relayDelay=relayDelay;
     this.phase='connecting';
     this.transport='p2p';
@@ -381,6 +385,32 @@ export class FriendRoom {
     return false;
   }
 
+  // Only peers which both opted into direct connections exchange ICE data.
+  openFast(entry){
+    if(!this.direct)return null;
+    return this.direct({host:this.host,config:this.config,now:this.now,
+      signal:sdp=>{if(!this.closed){
+        if(entry)this.sendToGuest(entry,'shortcut',{sdp});
+        else this.send('shortcut',{sdp});
+      }},
+      receive:m=>entry?this.receiveFromGuest(entry,m):this.receiveOnGuest(m)
+    });
+  }
+
+  network(){
+    const links=this.host?this.welcomedGuests():[this];
+    let direct=0,rtt=null;
+    for(const link of links){
+      const fast=link.fast?.rtt;
+      const active=fast!=null&&fast<(link.rtt??600);
+      if(link.transport==='p2p'||active)direct++;
+      const ms=active?fast:link.rtt;
+      if(ms!=null)rtt=Math.max(rtt||0,ms);
+    }
+    const label=this.transport==='p2p'?'直连':!direct?'中继':direct===links.length?'直连加速':'混合';
+    return {label,rtt};
+  }
+
   syncPrimaryHostConn(){
     if(!this.host)return;
     const first=this.guests.get(1)||[...this.guests.values()][0]||null;
@@ -521,6 +551,7 @@ export class FriendRoom {
   handleGuestDrop(entry,reason){
     if(this.closed||this.guests.get(entry.slot)!==entry)return;
     const wasWelcomed=entry.welcomed;
+    entry.fast?.close();
     this.guests.delete(entry.slot);
     try{entry.conn?.close?.();}catch{}
     this.syncPrimaryHostConn();
@@ -826,11 +857,13 @@ export class FriendRoom {
         this.sendToGuest(entry,'setup',{setup:this.setup,revision:this.revision});
       }
       this.broadcastRoster(resetReady);
+      if(m.direct===true&&entry.transport==='relay')entry.fast=this.openFast(entry);
       this.onEvent?.({type:'peer-joined',slot:entry.slot,name:this.displayName(entry.slot,entry.name)});
       this.change();
       return;
     }
     if(!entry.welcomed)return;
+    if(m.kind==='shortcut'){entry.fast?.accept(m.sdp);return;}
 
     if(m.kind==='emote'&&typeof m.id==='string'&&Object.hasOwn(emoteMap,m.id)&&['lobby','result','racing'].includes(this.phase)){
       const sender=this.displayName(entry.slot,entry.name);
@@ -859,6 +892,9 @@ export class FriendRoom {
       return;
     }
     if(this.phase!=='racing')return;
+    if(m.kind==='duel-use'&&this.play&&!this.anyHumanFinished()){
+      usePower(this.play,1,m.token,this.seconds(),e=>this.publishPlay(e));return;
+    }
     if(m.kind==='pose'&&entry.finish==null){
       const p=unpackPose(m.p,this.total),prev=entry.frames.at(-1);
       if(!p||!prev||p.t<=prev.t||p.t>this.seconds()+1||Math.abs(p.s-prev.s)>135*(p.t-prev.t)+7)return;
@@ -902,6 +938,7 @@ export class FriendRoom {
       this.rtt=Math.round(rtt);
       return;
     }
+    if(m.kind==='shortcut'){this.fast?.accept(m.sdp);return;}
     if(m.kind==='offer'&&this.phase==='connecting'){
       if(!Number.isSafeInteger(m.round)||m.round<0||m.round>=Number.MAX_SAFE_INTEGER)return;
       this.round=m.round;
@@ -919,7 +956,8 @@ export class FriendRoom {
       // An offer describes the previous grid. Only enable Ready once the
       // host has accepted this slot and confirmed the latest revision.
       this.awaitingRoster=Number.isSafeInteger(m.revision);
-      if(!this.send('hello',{paint:this.paint,name:this.name,revision:this.revision}))return;
+      if(this.transport==='relay')this.fast=this.openFast(null);
+      if(!this.send('hello',{paint:this.paint,name:this.name,revision:this.revision,direct:!!this.fast}))return;
       this.phase='lobby';this.until=Infinity;this.relayAt=Infinity;this.change();return;
     }
     if(m.kind==='roster'&&Array.isArray(m.roster)&&['lobby','result','racing','loading'].includes(this.phase)){
@@ -986,6 +1024,13 @@ export class FriendRoom {
       this.go(m.at);return;
     }
     if(this.phase!=='racing')return;
+    if(m.kind==='duel-event'&&this.play){
+      const e=m.event;
+      if(e&&e.t<=this.seconds()+1&&applyEvent(this.play,e)){
+        this.onEvent?.({type:'play',event:e});
+      }
+      return;
+    }
     if(m.kind==='pose'){
       const slot=Number.isInteger(m.slot)?m.slot:0;
       const peer=this.opponents.get(slot);
@@ -1102,7 +1147,7 @@ export class FriendRoom {
       return;
     }
     if(this.conn?.dataChannel?.bufferedAmount>8192||this.conn?.bufferSize>0)return;
-    this.send('score',{slot:this.slot,drift:val});
+    if(!this.fast?.send({kind:'score',round:this.round,slot:this.slot,drift:val},this.rtt))this.send('score',{slot:this.slot,drift:val});
   }
 
   ready(){
@@ -1136,6 +1181,7 @@ export class FriendRoom {
     this.gridSize=this.activeSlots.length;
     const route=ROUTES[this.setup.route];
     this.total=this.setup.mode==='full'?route.length:route.sprint;
+    this.play=newPlay(this.setup.rule,this.round,this.total);
 
     const list=this.host?this.racingGuests():[...this.opponents.values()];
     for(const p of list){
@@ -1151,7 +1197,7 @@ export class FriendRoom {
       return [unpackAiPose(0,[Math.round(s*100),Math.round(lane*100),0,0,0,-1],this.total,i)];
     });
     this.aiResults=Array(nAi).fill(null);
-    this.history=[{t:0,s:0}];
+    this.history=[{t:0,s:0,lane:this.myGridLane(),h:0,v:0}];
     this.nextSend=0;
     const failed=error=>{console.error(error);this.fail('赛道加载失败，请回车库重新尝试。');};
     try{
@@ -1203,6 +1249,17 @@ export class FriendRoom {
     if(!pose)return null;
     const advance=Math.max(0,Math.min(t,frames.at(-1).t+coast)-displayTime);
     pose.s=Math.min(this.total,pose.s+pose.v*Math.cos(pose.h)*advance);
+    // A coast at constant velocity lags an accelerating car and overshoots
+    // under braking. Correct only recent, closely spaced samples. Never
+    // extrapolate an entire lane change or feed this estimate into results.
+    const last=frames.at(-1),prev=frames.at(-2);
+    const span=last.t-prev?.t,age=Math.min(coast,t-last.t);
+    if(age>0&&span>=.025&&span<=.16){
+      const acc=Math.min(18,Math.max(-22,(last.v-prev.v)/span));
+      const dx=Math.min(6,Math.max(-6,(last.lane-prev.lane)/span));
+      pose.s=Math.min(this.total,pose.s+.5*acc*age*age);
+      pose.lane=Math.min(8.8,Math.max(-8.8,pose.lane+dx*Math.min(age,.16)));
+    }
     return pose;
   }
   sampleSlot(slot,t){
@@ -1218,12 +1275,43 @@ export class FriendRoom {
     return p?this.sampleFrames(p.frames,t):this.sampleFrames(this._primaryFrames,t);
   }
 
+  publishPlay(event){
+    const peer=this.primaryPeer();
+    peer?.fast?.send({kind:'duel-event',round:this.round,event},peer.rtt);
+    this.send('duel-event',{event});
+    this.onEvent?.({type:'play',event});
+  }
+  activatePower(){
+    if(!this.play||this.phase!=='racing'||this.seconds()<0||this.anyHumanFinished())return false;
+    const t=this.seconds(),car=this.play.cars[this.host?0:1];
+    if(!car.item||t<car.ready)return false;
+    if(this.host)return usePower(this.play,0,car.token,t,e=>this.publishPlay(e));
+    if(this.play.pending===car.token&&t<this.play.retryAt)return false;
+    this.play.pending=car.token;this.play.retryAt=t+1.6;
+    this.fast?.send({kind:'duel-use',round:this.round,token:car.token},this.rtt);
+    return this.send('duel-use',{token:car.token});
+  }
+  updatePlay(player,t){
+    if(!this.play||!this.host||this.phase!=='racing'||this.anyHumanFinished())return;
+    const guest=this.primaryPeer(),last=guest?.frames.at(-1);
+    // Judge contact at the same race time on both devices. Projection is
+    // reserved for rendering, not hits or pickups.
+    const valid=last&&t-last.t<.85&&last.t<=t+.1;
+    if(this.play.rule==='bumper'){
+      if(!valid||last.t<=0||this.play.judged===last.t)return;
+      this.play.judged=last.t;
+      const mine=poseAt([...this.history,{...player,t}],last.t,this.total,0);
+      advancePlay(this.play,[mine,last],t,e=>this.publishPlay(e));
+    }else advancePlay(this.play,[player,valid?last:null],t,e=>this.publishPlay(e));
+  }
+
   sendTelemetry(kind,fields,excludeSlot=null){
     // Relay guests share one subscription. Publish a frame only once for
     // the entire group, even in a mixed direct/relay race.
     let relay=null;
     for(const g of this.racingGuests()){
       if(g.slot===excludeSlot||g.conn?.dataChannel?.bufferedAmount>8192||g.conn?.bufferSize>0)continue;
+      if(g.fast?.send({kind,round:this.round,...fields},g.rtt))continue;
       if(g.conn?.isRelay&&g.conn.hub?.sendTelemetry){
         relay??=new Map();
         const hub=g.conn.hub;
@@ -1236,7 +1324,7 @@ export class FriendRoom {
 
   position(p,t,wing,brake){
     if(this.phase!=='racing'||this.localFinish!=null||t<this.nextSend)return;
-    if(t>this.history.at(-1).t)this.history.push({t,s:p.s});
+    if(t>this.history.at(-1).t)this.history.push({t,s:p.s,lane:p.lane,h:p.h,v:p.v});
     if(this.history.length>24)this.history.shift();
     this.nextSend=t+.05;
     const packed=packPose(p,t,wing,brake);
@@ -1246,7 +1334,7 @@ export class FriendRoom {
       return;
     }
     if(this.conn?.dataChannel?.bufferedAmount>8192||this.conn?.bufferSize>0)return;
-    this.send('pose',{p:packed});
+    if(!this.fast?.send({kind:'pose',round:this.round,p:packed},this.rtt))this.send('pose',{p:packed});
   }
 
   syncAiPack(aiCars,t){
@@ -1399,6 +1487,8 @@ export class FriendRoom {
     if(notify&&this.hasLiveLinks())this.send('leave');
     if(this.closed)return;
     this.closed=true;clearInterval(this.timer);
+    this.fast?.close();
+    for(const g of this.guests.values())g.fast?.close();
     const standby=this.standbyRelay;this.standbyRelay=null;
     const guestConns=[...this.guests.values()].map(g=>g.conn);
     const singleConn=this.conn;

@@ -1,0 +1,139 @@
+// Two-driver events use the green-light clock. Only the host issues events.
+// No local physics step or rewound camera position can award a second pickup.
+export const DUELS={
+  race:['极速对决','同车竞速，先冲线获胜。可开启 AI 补位，最多六车同场。'],
+  drift:['漂移对决','完赛后比拼漂移总分，同分时用时短的车手获胜。'],
+  bumper:['碰碰车','双人碰撞竞速。按 E 或点「强撞」突进，撞开对手。冷却 6 秒，先冲线获胜。'],
+  items:['道具赛','双人竞速。穿过光带领取道具，按 E 或点道具使用。护盾可挡脉冲，每人持有一件，先冲线获胜。']
+};
+export const POWER={dash:'强撞',surge:'氮气冲刺',pulse:'电磁脉冲',shield:'能量护盾'};
+export const isArcade=rule=>rule==='bumper'||rule==='items';
+export const gateAt=index=>90+index*300;
+const slotOK=n=>n===0||n===1;
+const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
+
+export function newPlay(rule,round,total){
+  if(!isArcade(rule))return null;
+  const driver=()=>({next:0,token:0,item:rule==='bumper'?'dash':'',ready:0,
+    boost:0,shield:0,incoming:0,slow:0,kick:0,hits:0,uses:0});
+  return {rule,round,total,cars:[driver(),driver()],seq:0,contactAt:0,previous:null};
+}
+
+// Each pair gets attack/defence and then a sprint, swapping sides every cycle.
+export function prize(round,slot,index){
+  if(index%3===2)return 'surge';
+  return (round+slot+Math.floor(index/3)+index%3)%2?'pulse':'shield';
+}
+export function applyEvent(play,e){
+  if(!play||!e||e.seq!==play.seq+1||!slotOK(e.slot)||!Number.isFinite(e.t)||e.t<0)return false;
+  const {type,slot,t}=e,me=play.cars[slot],other=play.cars[1-slot];
+  if(type==='gate'&&play.rule==='items'){
+    if(e.index!==me.next||gateAt(me.next)>=play.total)return false;
+    if(!me.item){
+      me.item=prize(play.round,slot,me.next);
+      me.token++;
+    }
+    me.next++;
+  }else if(type==='use'){
+    if(!me.item||e.power!==me.item||e.token!==me.token||t<me.ready)return false;
+    if(me.item==='dash'){me.ready=t+6;me.boost=t+1.35;}
+    if(me.item==='surge')me.boost=t+3.2;
+    if(me.item==='shield')me.shield=t+5;
+    if(me.item==='pulse')other.incoming=t+1.9;
+    me.uses++;me.token++;
+    if(play.rule==='items')me.item='';
+  }else if(type==='zap'&&play.rule==='items'){
+    if(!me.incoming||t<me.incoming)return false;
+    if(me.shield>0&&me.shield>=me.incoming)me.shield=0;
+    else{me.slow=t+1.8;other.hits++;}
+    me.incoming=0;
+  }else if(type==='hit'&&play.rule==='bumper'){
+    if(![1,-1].includes(e.side)||![0,1,2].includes(e.strength)||t<play.contactAt)return false;
+    // slot is the attacker. Opposite short lateral impulses separate the cars.
+    me.impact=other.impact=e.seq;
+    me.kick=-e.side*(e.strength?2.8:5.5);
+    other.kick=e.side*(5.5+e.strength*2.8);
+    if(e.strength){me.hits++;other.slow=t+.34+e.strength*.24;}
+    play.contactAt=t+1.05;
+  }else return false;
+  play.seq=e.seq;
+  return true;
+}
+
+function issue(play,fields,send){
+  const e={seq:play.seq+1,...fields};
+  if(!applyEvent(play,e))return false;
+  send(e);
+  return true;
+}
+export function usePower(play,slot,token,t,send){
+  if(!play||!slotOK(slot))return false;
+  const car=play.cars[slot];
+  return issue(play,{type:'use',slot,t,token,power:car.item},send);
+}
+
+// Sweep through the overlap box to catch fast approaches even between packets.
+function intersects(before,after){
+  let enter=0,leave=1;
+  for(const [axis,radius] of [['s',4.62],['x',1.96]]){
+    const start=before[axis],d=after[axis]-start;
+    if(Math.abs(d)<1e-6){if(Math.abs(start)>radius)return false;continue;}
+    const a=(-radius-start)/d,b=(radius-start)/d;
+    enter=Math.max(enter,Math.min(a,b));leave=Math.min(leave,Math.max(a,b));
+  }
+  return enter<=leave;
+}
+export function advancePlay(play,poses,t,send){
+  if(!play||t<0)return;
+  if(play.rule==='items'){
+    for(const slot of [0,1]){
+      const car=play.cars[slot];
+      if(car.incoming&&car.incoming<=t){
+        issue(play,{type:'zap',slot,t,blocked:car.shield>=car.incoming},send);
+      }
+      const marker=gateAt(car.next);
+      if(marker<play.total&&poses[slot]?.s>=marker){
+        issue(play,{type:'gate',slot,t,index:car.next,full:!!car.item},send);
+      }
+    }
+    return;
+  }
+  const [a,b]=poses;
+  if(!a||!b||t<.6)return;
+  const now={x:b.lane-a.lane,s:b.s-a.s,t};
+  const prev=play.previous;
+  play.previous=now;
+  if(t<play.contactAt||!intersects(prev&&t-prev.t<.25?prev:now,now))return;
+  const charged=play.cars.map(c=>c.boost>t);
+  const push=p=>Math.abs(p.v*Math.sin(p.h||0));
+  const delta=a.v-b.v;
+  const slot=charged[0]!==charged[1]?Number(charged[1]):Math.abs(delta)>2?Number(delta<0):Number(push(b)>push(a));
+  const side=(Math.sign(prev?.x)||Math.sign(now.x)||1)*(slot===0?1:-1);
+  const strength=charged[0]&&charged[1]?0:charged[slot]?2:Math.abs(delta)>2||Math.max(push(a),push(b))>1?1:0;
+  issue(play,{type:'hit',slot,side,strength,t},send);
+}
+
+export function drivePower(car,p,inputs,dt,t,bumper,trailing){
+  if(t<car.boost&&p.gear===1){
+    inputs.powerScale*=1.32;inputs.topScale*=1.105;
+    if(inputs.gas&&!inputs.brake)p.v+=dt*(bumper?11:6);
+  }
+  if(trailing>18&&p.gear===1){
+    const help=clamp((trailing-18)/90,0,1);
+    inputs.dragScale*=1-.15*help;inputs.powerScale*=1+.12*help;
+  }
+  if(t<car.slow&&p.v>0){
+    p.v*=Math.exp(-(bumper?.42:.24)*dt);
+    inputs.powerScale*=.86;
+  }
+  // Keep a driver's locally decaying impulse out of the shared event state.
+  if(car.impact&&p.lastImpact!==car.impact){
+    p.lastImpact=car.impact;
+    p.pushSpeed=car.kick;
+  }
+  if(Math.abs(p.pushSpeed)>.02){
+    const k=Math.exp(-5*dt);
+    p.lane+=p.pushSpeed*(1-k)/5;
+    p.pushSpeed*=k;
+  }
+}

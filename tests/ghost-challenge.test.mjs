@@ -97,7 +97,7 @@ test('long challenge links replay through the advertised finish, including the o
     const token = encodeChallenge(run);
     assert.ok(token && token.length <= 4096);
     const text = challengeShareText({...run, token, name:'玩家'}, String);
-    assert.match(text, /\?v=3\.5\.1#challenge=/);
+    assert.match(text, /\?v=3\.5\.2#challenge=/);
     const decoded = decodeChallenge(text);
     assert.equal(decoded.time, time);
     assert.ok(decoded.ghost.n <= 190);

@@ -1,3 +1,4 @@
+import {DUELS,isArcade} from './duel-play.mjs';
 import {ROUTES} from './routes.mjs';
 import {VEHICLES} from './vehicles.mjs';
 import {WEATHERS,getWeather} from './weather.mjs';
@@ -6,8 +7,8 @@ import {DUEL_EMOTES,parseRoom} from './friend-room.mjs';
 import {decodeChallenge,escapeHtml,readDriverName} from './ghost-challenge.mjs';
 
 const $=id=>document.getElementById(id);
-const inviteRoot='https://cy642.github.io/su7-max-nordschleife/?v=3.5.1#room=';
-const rules='<p class="duelRules">支持 2–4 人同房竞速与 AI 补位混战；同款原厂车互不碰撞，支持尾流互吸、头顶昵称、赛中快捷气泡（1–6）与 3D 鸣笛（H）。</p>';
+const inviteRoot='https://cy642.github.io/su7-max-nordschleife/?v=3.5.2#room=';
+const rules='<p class="duelRules">极速和漂移支持 2–4 人。碰碰车和道具赛为双人专属。赛中按 H 鸣笛，1–6 发送快捷气泡。</p>';
 const privacy='<p class="duelNote">请使用游戏昵称，只与信任的好友分享房间码。直连可能向玩家显示公网 IP，公共中继转发加密的比赛数据。</p>';
 const back='返回车库';
 const AI_LABELS={
@@ -20,7 +21,7 @@ const AI_LABELS={
 
 function course(setup){
   const r=ROUTES[setup.route],long=setup.mode==='full',drift=setup.rule==='drift';
-  const tag=drift?'漂移对决':'极速对决';
+  const tag=DUELS[setup.rule||'race'][0];
   const cap=(setup.maxPlayers||2)+'人房';
   const aiTag=!drift&&setup.ai?' · '+AI_LABELS[setup.ai].replace('AI 补满 6 车 · ','6车混战/'):'';
   return '<div class="duelCourse"><span>'+r.name+'<small>'+VEHICLES[setup.vehicle].name+' · '+
@@ -32,16 +33,16 @@ function hostEditor(setup,currentPlayers=2){
     const dis=typeof k==='number'&&k<minVal?' disabled':'';
     return '<option value="'+k+'"'+(String(k)===String(cur)?' selected':'')+dis+'>'+v+'</option>';
   }).join('');
-  const isDrift=setup.rule==='drift';
+  const race=!setup.rule||setup.rule==='race',arcade=isArcade(setup.rule);
   return '<div class="duelEditor" id="duelEditor">'+
     '<label>赛道<select id="duelRoute">'+opt(Object.values(ROUTES).map(r=>[r.id,r.name]),setup.route)+'</select></label>'+
     '<label>车型<select id="duelVehicle">'+opt(Object.values(VEHICLES).map(v=>[v.id,v.name]),setup.vehicle)+'</select></label>'+
     '<label>天气<select id="duelWeather">'+opt(Object.values(WEATHERS).map(w=>[w.id,w.label]),setup.weather)+'</select></label>'+
     '<label>赛程<select id="duelMode">'+opt([['sprint','短程'],['full','全圈']],setup.mode)+'</select></label>'+
-    '<label>玩法<select id="duelRule">'+opt([['race','极速对决（冲线）'],['drift','漂移对决（漂移分）']],isDrift?'drift':'race')+'</select></label>'+
-    '<label>人数上限<select id="duelMax">'+opt([[2,'2 人单挑'],[3,'3 人小队'],[4,'4 人派对']],setup.maxPlayers||2,currentPlayers)+'</select></label>'+
-    '<label class="duelRulePick">AI 补位混战<select id="duelAi"'+(isDrift?' disabled':'')+'>'+
-      opt(Object.entries(AI_LABELS),isDrift?'':(setup.ai||''))+'</select></label>'+
+    '<label>玩法<select id="duelRule">'+opt(Object.entries(DUELS).filter(([k])=>currentPlayers<=2||!isArcade(k)).map(([k,v])=>[k,v[0]]),setup.rule||'race')+'</select></label>'+
+    '<label>人数上限<select id="duelMax"'+(arcade?' disabled':'')+'>'+opt([[2,'2 人单挑'],[3,'3 人小队'],[4,'4 人派对']],setup.maxPlayers||2,currentPlayers)+'</select></label>'+
+    '<label class="duelRulePick">AI 补位混战<select id="duelAi"'+(!race?' disabled':'')+'>'+
+      opt(Object.entries(AI_LABELS),race?(setup.ai||''):'')+'</select></label>'+
     '</div>';
 }
 
@@ -55,8 +56,9 @@ function emoteBar(room){
 }
 
 function statusStrip(room){
-  const link=room.transport==='relay'?'🟡 中继':'🟢 直连';
-  const rtt=room.rtt!=null?' · '+room.rtt+' ms':'';
+  const net=room.network();
+  const link=(net.label==='中继'?'🟡 ':'🟢 ')+net.label;
+  const rtt=net.rtt!=null?' · '+net.rtt+' ms':'';
   const openSlots=room.capacity()-room.playerCount();
   const inviteChip=!room.closed&&openSlots>0
     ?'<button type="button" class="duelInviteMini" id="lobbyCopyCode" title="复制邀请链接继续拉好友入房">房间 '+room.code+'（'+room.playerCount()+'/'+room.capacity()+'）复制</button>'
@@ -85,36 +87,38 @@ function copyText(text,hintEl,label){
 export function friendScreens({dialog,exit,connect,openChallenge,getNick=()=>'',setNick=()=>{},timeString}){
   function entry(setup,invitation='',initialTab=''){
     const join=parseRoom(invitation);
-    let pickedRule=setup.rule==='drift'?'drift':'race';
+    let pickedRule=setup.rule||'race';
     let pickedMax=setup.maxPlayers||4;
     let pickedAi=setup.ai||'';
     const buildSetup=()=>{
       const out={route:setup.route,vehicle:setup.vehicle,weather:setup.weather,mode:setup.mode};
-      if(pickedRule==='drift')out.rule='drift';
-      if(pickedMax>2)out.maxPlayers=pickedMax;
-      if(pickedAi&&pickedRule!=='drift')out.ai=pickedAi;
+      if(pickedRule!=='race')out.rule=pickedRule;
+      if(!isArcade(pickedRule)&&pickedMax>2)out.maxPlayers=pickedMax;
+      if(pickedAi&&pickedRule==='race')out.ai=pickedAi;
       return out;
     };
 
-    dialog('好友联机与幽灵战书 · 3.5.1',
+    dialog('好友联机与幽灵战书 · 3.5.2',
       '<div class="nickBar"><label for="nickInput">车手署名</label><input id="nickInput" type="text" maxlength="10" autocomplete="off" spellcheck="false" placeholder="输入你的车手昵称（选填）" value="'+escapeHtml(getNick())+'"></div>'+
       '<div class="duelTabs tabs3"><button id="hostTab">创建房间</button><button id="joinTab">加入房间</button><button id="chalTab">幽灵战书</button></div>'+
       '<div id="hostConfig">'+course(buildSetup())+
-        '<div class="duelRuleRow"><span>联机玩法</span><button type="button" class="dChip'+(pickedRule==='race'?' on':'')+'" data-duel-rule="race">极速对决</button><button type="button" class="dChip'+(pickedRule==='drift'?' on':'')+'" data-duel-rule="drift">漂移对决</button></div>'+
+        '<div class="duelRuleRow duelChoices"><span>联机玩法</span><div>'+
+          Object.entries(DUELS).map(([k,[label]])=>'<button type="button" class="dChip" data-duel-rule="'+k+'">'+label+'</button>').join('')+
+        '</div></div><div id="duelBrief" class="duelBrief"></div>'+
         '<div class="duelRuleRow"><span>人数上限</span>'+
           [2,3,4].map(n=>'<button type="button" class="dChip'+(pickedMax===n?' on':'')+'" data-duel-max="'+n+'">'+n+(n===4?' 人派对':' 人')+'</button>').join('')+
         '</div>'+
         '<div class="duelRuleRow"><label for="hostAiPick">AI 补位</label><select id="hostAiPick" class="duelSelectInline"'+(pickedRule==='drift'?' disabled':'')+'>'+
           Object.entries(AI_LABELS).map(([k,v])=>'<option value="'+k+'"'+(k===pickedAi?' selected':'')+'>'+v+'</option>').join('')+
         '</select></div>'+
-        '<p>2 人到齐即可随时开跑，也可等最多 4 位好友入房，或开启 AI 补满 6 车混战。</p></div>'+
+        '</div>'+
       '<div id="joinConfig" hidden><label for="roomInput">好友的房间码</label>'+
         '<input id="roomInput" type="text" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="160" placeholder="输入 8 位房间码">'+
         '<div id="roomHint" role="status">也可以直接粘贴好友发来的房间邀请链接。</div></div>'+
       '<div id="chalConfig" hidden><label for="chalInput">粘贴幽灵战书链接或战书口令</label>'+
         '<textarea id="chalInput" rows="3" maxlength="4600" spellcheck="false" placeholder="粘贴好友发来的 #challenge=... 战书消息或链接，同车同调校离线迎战"></textarea>'+
         '<div id="chalHint" role="status">提示：在「个人计时 / 漂移大师 / 弯道练习」完赛结算页可一键生成你的幽灵战书。</div></div>'+
-      '<label id="relayChoice"><input type="checkbox" id="relayOnly">仅用中继 <small>跨网不稳定时勾选，双方需更新至 3.5.1</small></label>'+
+      '<label id="relayChoice"><input type="checkbox" id="relayOnly">仅用中继 <small>关闭直连加速。请双方都更新到 3.5.2</small></label>'+
       rules+privacy,
       [['创建房间',()=>connect(true,'',buildSetup())],[back,exit]]);
 
@@ -125,22 +129,32 @@ export function friendScreens({dialog,exit,connect,openChallenge,getNick=()=>'',
     const refreshPreview=()=>{
       const box=$('hostConfig').querySelector('.duelCourse');
       if(box)box.outerHTML=course(buildSetup());
+      $('duelBrief').textContent=DUELS[pickedRule][1];
+      for(const b of document.querySelectorAll('[data-duel-rule]')){
+        const on=b.dataset.duelRule===pickedRule;
+        b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on));
+      }
+      const solo=isArcade(pickedRule);
+      for(const b of document.querySelectorAll('[data-duel-max]')){
+        b.disabled=solo;
+        b.classList.toggle('on',Number(b.dataset.duelMax)===(solo?2:pickedMax));
+      }
+      $('hostAiPick').value=pickedRule==='race'?pickedAi:'';
+      $('hostAiPick').disabled=pickedRule!=='race';
     };
     for(const btn of document.querySelectorAll('[data-duel-rule]')){
       btn.onclick=()=>{
         pickedRule=btn.dataset.duelRule;
-        for(const b of document.querySelectorAll('[data-duel-rule]'))b.classList.toggle('on',b===btn);
-        $('hostAiPick').disabled=pickedRule==='drift';
         refreshPreview();
       };
     }
     for(const btn of document.querySelectorAll('[data-duel-max]')){
       btn.onclick=()=>{
         pickedMax=Number(btn.dataset.duelMax);
-        for(const b of document.querySelectorAll('[data-duel-max]'))b.classList.toggle('on',b===btn);
         refreshPreview();
       };
     }
+    refreshPreview();
     $('hostAiPick').onchange=e=>{pickedAi=e.target.value;refreshPreview();};
 
     const input=$('roomInput');
@@ -205,7 +219,7 @@ export function friendScreens({dialog,exit,connect,openChallenge,getNick=()=>'',
     dialog('等待好友加入','<div class="roomTicket"><small>房间码　/　1 / '+room.capacity()+' 人等待中</small>'+
       '<strong id="roomCode">'+room.code+'</strong>'+
       '<div class="inviteActions"><button id="copyCode">复制房间码</button><button id="copyInvite">复制邀请链接</button></div>'+
-      '<div id="copyHint" role="status">请保持游戏在前台。好友打开 3.5.1，点「加入房间」输入房间码。</div></div>'+
+      '<div id="copyHint" role="status">请保持游戏在前台。好友打开 3.5.2，点「加入房间」输入房间码。</div></div>'+
       course(room.setup)+privacy,[['取消房间',exit]]);
     $('copyCode').onclick=()=>copyText(room.code,$('copyHint'),'房间码');
     $('copyInvite').onclick=()=>copyText(inviteRoot+room.code,$('copyHint'),'邀请链接');
@@ -270,7 +284,8 @@ export function friendScreens({dialog,exit,connect,openChallenge,getNick=()=>'',
     const aiChip=room.aiCount()>0?'<div class="aiFillNotice">🤖 已开启 '+AI_LABELS[room.setup.ai]+'（自动补 '+room.aiCount()+' 辆同级 AI 赛车同场争冠）</div>':'';
 
     dialog(title,statusStrip(room)+'<div id="lobbyCopyHint" class="micro" style="margin-bottom:6px"></div>'+
-      result+editor+aiChip+
+      result+(rematch&&room.play?'<div class="duelRecap">'+DUELS[room.play.rule][0]+' · '+room.play.cars.map((c,i)=>(i===(room.host?0:1)?'你':'好友')+'使用 '+c.uses+' 次 / 命中 '+c.hits+' 次').join('　')+'</div>':'')+
+      '<div class="duelBrief">'+DUELS[room.setup.rule||'race'][1]+'</div>'+editor+aiChip+
       '<div class="duelPair'+(roster.length>2?' party':'')+'">'+pairCards+'</div>'+
       emoteBar(room)+
       '<p>'+(rematch?'房主可直接换图/换车/调 AI，下一局自动轮换发车位。':room.host?'全员准备后立即同步发车；未满员时好友仍可凭房间码继续加入。':'房主修改赛道、人数或 AI 补位将实时同步，全员准备后发车。')+'</p>',
@@ -285,16 +300,16 @@ export function friendScreens({dialog,exit,connect,openChallenge,getNick=()=>'',
         const rule=$('duelRule').value;
         const maxPlayers=Number($('duelMax').value)||2;
         const ai=$('duelAi').value;
-        $('duelAi').disabled=rule==='drift';
+        $('duelAi').disabled=rule!=='race';
         const next={
           route:$('duelRoute').value,
           vehicle:$('duelVehicle').value,
           weather:$('duelWeather').value,
           mode:$('duelMode').value
         };
-        if(rule==='drift')next.rule='drift';
-        if(maxPlayers>2)next.maxPlayers=maxPlayers;
-        if(ai&&rule!=='drift')next.ai=ai;
+        if(rule!=='race')next.rule=rule;
+        if(maxPlayers>2&&!isArcade(rule))next.maxPlayers=maxPlayers;
+        if(ai&&rule==='race')next.ai=ai;
         room.updateSetup(next);
       };
       for(const id of ['duelRoute','duelVehicle','duelWeather','duelMode','duelRule','duelMax','duelAi']){

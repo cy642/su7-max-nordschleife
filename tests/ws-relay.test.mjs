@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {MqttRelayConn} from '../src/ws-relay.mjs';
+import {MqttRelayConn,createMqttRelay} from '../src/ws-relay.mjs';
 import {makeMockMqttBroker} from './helpers/mock-mqtt.mjs';
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -309,4 +309,55 @@ test('heartbeats restore a missing roster before later controls, without duplica
   guest.send({kind:'pong'});
   await settled();
   assert.equal(host.controls.get(guest.sid).pending.length,0);
+});
+
+test('room path selection measures the peer without occupying two slots',async t=>{
+  const brokers=['slow','fast'];
+  const services=brokers.map(()=>makeMockMqttBroker());
+  class Socket {
+    constructor(url){
+      const ws=new services[brokers.indexOf(url)].MockWS(url);
+      const real=ws.send.bind(ws);
+      ws.send=data=>{
+        if(url==='slow'&&data[0]===0x30)setTimeout(()=>{if(ws.readyState===1)real(data);},55);
+        else real(data);
+      };
+      return ws;
+    }
+  }
+  const opts={brokers,code:'ROUTE012',WebSocketImpl:Socket};
+  const host=createMqttRelay({...opts,host:true});
+  const guest=createMqttRelay({...opts,host:false});
+  t.after(()=>{guest.close();host.close();});
+  let count=0;
+  host.on('connection',link=>{count++;link.send({kind:'offer'});});
+  await new Promise((resolve,reject)=>{
+    const timeout=setTimeout(()=>reject(Error('no route')),2500);
+    guest.on('open',()=>guest.send({kind:'relay-join'}));
+    guest.on('data',()=>{clearTimeout(timeout);resolve();});
+  });
+  assert.equal(guest.winner.currentUrl,'fast');
+  assert.equal(count,1);
+  assert.equal(services[0].sockets.size,1);
+  guest.close();host.close();
+  for(const svc of services)assert.equal(svc.sockets.size,0);
+});
+
+test('path selection works with only the secondary service online',async t=>{
+  const {MockWS}=makeMockMqttBroker();
+  class Socket {
+    constructor(url){
+      if(url==='offline')throw new Error('unreachable');
+      return new MockWS(url);
+    }
+  }
+  const opts={brokers:['offline','other'],code:'NORD2345',WebSocketImpl:Socket};
+  const host=createMqttRelay({...opts,host:true});
+  const guest=createMqttRelay({...opts,host:false});
+  t.after(()=>{guest.close();host.close();});
+  await new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error('secondary failed')),2000);
+    guest.on('open',()=>{clearTimeout(timer);resolve();});
+  });
+  assert.equal(guest.winner.currentUrl,'other');
 });

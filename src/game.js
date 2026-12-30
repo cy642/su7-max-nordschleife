@@ -1,3 +1,6 @@
+import {POWER,drivePower,gateAt} from './duel-play.mjs';
+import {duelEffects} from './duel-fx.js';
+import {directUpdates} from './relay-direct.mjs';
 import {Peer} from 'peerjs';
 import {DUEL_EMOTES,FriendRoom,gridLane,parseRoom,raceGap} from './friend-room.mjs';
 import {createMqttRelay} from './ws-relay.mjs';
@@ -185,6 +188,13 @@ function boostStatus(){
 }
 function paintBoost(){
  const button=$('boostControl'),status=boostStatus();
+ if(isDuel()&&room?.play)return paintPower(button);
+ $('duelWarning').hidden=true;
+ if(button.dataset.power){
+   delete button.dataset.power;
+   button.querySelector('b').innerHTML='<kbd>B</kbd> BOOST';
+   button.title='开启或结束一键 Boost';
+ }
  button.hidden=!status.equipped;
  if(button.hidden)return;
  const driving=state==='race'&&player.gear===1;
@@ -195,7 +205,34 @@ function paintBoost(){
  button.style.setProperty('--charge',(fraction*100).toFixed(1)+'%');
  $('boostReadout').textContent=status.active?'剩 '+Math.ceil(status.active)+'s':status.cooldown?'冷却 '+Math.ceil(status.cooldown)+'s':player.gear===-1?'倒挡':state==='countdown'?'发车后':'就绪';
 }
+function paintPower(button){
+ const play=room.play,me=play.cars[room.host?0:1];
+ const time=Math.max(0,me.ready-elapsed),gate=gateAt(me.next);
+ const waiting=play.pending===me.token&&elapsed<play.retryAt;
+ const label=POWER[me.item]||'道具';
+ button.hidden=room.anyHumanFinished();
+ button.disabled=state!=='race'||!me.item||waiting||time>0;
+ const key=me.item||'empty';
+ if(button.dataset.power!==key){
+   button.dataset.power=key;
+   button.querySelector('b').innerHTML='<kbd>E</kbd> '+label;
+   button.title=label+' · 按 E 或点击使用';
+ }
+ button.setAttribute('aria-pressed',String(me.boost>elapsed||me.shield>elapsed));
+ const next=gate>=play.total?'末段':Math.max(0,Math.ceil(gate-player.s))+' m';
+ $('boostReadout').textContent=waiting?'已发送':time>0?'冷却 '+time.toFixed(1)+'s':
+   me.item?'点击使用':me.shield>elapsed?'防护 '+(me.shield-elapsed).toFixed(1)+'s':
+   me.boost>elapsed?'冲刺中':'补给 '+next;
+ button.style.setProperty('--charge',(100*(me.item?1-time/6:0)).toFixed(1)+'%');
+ const warning=$('duelWarning');
+ warning.hidden=!me.incoming||button.hidden;
+ if(!warning.hidden)warning.textContent=(me.shield>=me.incoming?'护盾已就绪':waiting&&me.item==='shield'?'正在开启护盾':me.item==='shield'?'快开护盾！':'脉冲来袭')+' · '+Math.max(0,me.incoming-elapsed).toFixed(1)+'s';
+}
 function useBoost(){
+ if(isDuel()&&room?.play){
+   if(state==='race'&&room.activatePower())paintBoost();
+   return;
+ }
  if(state!=='race'||!toggleBoost(boost,elapsed,vehicle.id,player.gear))return;
  paintBoost();
  if(boost.end>elapsed){audio.play('boost',{group:'drive',level:.38,rate:.97});haptic(28);}
@@ -800,7 +837,7 @@ bind('snapBtn',()=>{
  c.font='600 '+Math.round(barH*.24)+'px Consolas,"Microsoft YaHei",monospace';
  const meta=(modeBeforePhoto==='garage'?'PERFORMANCE SHOWROOM':routeInfo.name+' · '+Math.round(Math.abs(player.v)*3.6)+' KM/H · '+getWeather(weatherId).label);
  c.textAlign='right';
- c.fillText(meta+'  |  NORDRUN 3.5.1',w-padX,cy);
+ c.fillText(meta+'  |  NORDRUN 3.5.2',w-padX,cy);
  // Shutter flash + download
  const flash=document.createElement('div');flash.className='shutterFlash';app.append(flash);
  setTimeout(()=>flash.remove(),450);
@@ -1089,7 +1126,7 @@ bind('pauseBtn',pause);
 
 // Friend rooms are temporary. Neither player borrows the other's garage or records.
 let room=null,soloSetup=null,duelTicks=0,leaveUntil=0;
-let duelTimer,lastDuelFrame=0;
+let duelTimer,lastDuelFrame=0,playFX=null;
 const friendCars=new Map(),friendPoses=new Map();
 const SLOT_ACCENTS=['#6ef8eb','#ffb36b','#d98bff','#7aff9e'];
 const TEAM_FALLBACK=['#15b9d2','#ff8d32','#b97aff','#48e58c'];
@@ -1196,7 +1233,31 @@ function invited(){
  }
 }
 window.addEventListener('hashchange',invited);
+function playFeedback(e){
+ if(!room?.play||state!=='race')return;
+ const mine=e.slot===(room.host?0:1);
+ if(e.type==='gate'){
+   if(!mine||e.full)return;
+   playSkillChime();haptic(12);
+   announce('获得 '+POWER[room.play.cars[e.slot].item]+' · '+(touchDevice?'点击使用':'按 E 使用'),1.2);
+ }else if(e.type==='use'){
+   if(mine||e.power==='pulse'){
+     audio.play(e.power==='pulse'?'rewind':e.power==='shield'?'confirm':'boost',{group:'cues',level:.36,rate:1.15});
+     haptic(18);
+   }
+   announce((mine?'已发动 ':'对方使用 ')+POWER[e.power],1.2);
+ }else{
+   const hit=e.type==='hit',blocked=!!e.blocked;
+   playFX?.flash(elapsed,blocked);
+   simState.shake=Math.max(simState.shake,blocked?.14:hit?.46:.29);
+   haptic(blocked?16:38);
+   audio.play(blocked?'confirm':'hit',{group:'drive',level:blocked?.32:.58,rate:hit?.91:1.2,cooldown:.25});
+   announce(hit?(!e.strength?'车身相撞':mine?'强撞命中':'受到撞击'):blocked?(mine?'护盾格挡':'对方成功格挡'):mine?'脉冲减速':'脉冲命中',1.25);
+ }
+ paintBoost();
+}
 function handleFriendEvent(ev){
+ if(ev.type==='play'){playFeedback(ev.event);return;}
  if(ev.type==='relay-connecting'){
    const node=$('connectProgress');
    if(node)node.textContent='正在通过中继加入…请让房主保持游戏在前台。';
@@ -1257,7 +1318,7 @@ async function connectFriend(host,code,setup,relayOnly=false){
  };
  const forceRelay=relayOnly||new URLSearchParams(location.search).get('relay')==='1';
  const myPaint=getPaint(paintMap[vehicle.id]||'stock',vehicle).hex;
- const session=room=new FriendRoom({Peer:forceRelay?null:Peer,config,host,code,setup,paint:myPaint,name:driverNick,prepare:prepareDuel,
+ const session=room=new FriendRoom({Peer:forceRelay?null:Peer,direct:forceRelay?null:directUpdates,config,host,code,setup,paint:myPaint,name:driverNick,prepare:prepareDuel,
    onEvent:ev=>{if(room===session)handleFriendEvent(ev);},
    change:()=>{if(room===session)showRoom();}});
  try{
@@ -1323,6 +1384,7 @@ function prepareDuel(setup){
  friendPoses.clear();
  syncFriendCars();
  document.body.classList.add('duel');
+ playFX?.dispose();playFX=room.play?duelEffects(worlds.actors):null;
  startRace();
  return new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done())));
 }
@@ -1331,6 +1393,7 @@ function leaveFriends(){
  const current=room;room=null;current?.close();
  for(const car of friendCars.values())car.dispose();
  friendCars.clear();friendPoses.clear();
+ playFX?.dispose();playFX=null;
  document.body.classList.remove('duel');
  if(soloSetup){
    ({routeInfo,vehicle,weatherId,eventType,mode,tuneId,wing,wingOpen,driveMode}=soloSetup);
@@ -1349,7 +1412,8 @@ function duelLiveRank(){
  return 1+aheadHuman+aheadAi;
 }
 function duelHUD(){
- $('clockLabel').textContent=(room.transport==='relay'?'中继 · ':'直连 · ')+(room.rtt??'—')+' ms';
+ const net=room.network();
+ $('clockLabel').textContent=net.label+' · '+(net.rtt??'—')+' ms';
  if(room.deadline){
    $('metricLabel').textContent='完赛倒计时';
    $('position').textContent=Math.max(0,Math.ceil((room.deadline-performance.now())/1000))+' s';
@@ -1427,6 +1491,7 @@ function advanceDuel(){
      }
    }
  }
+ room.updatePlay(player,elapsed);
  room.position(player,elapsed,wing,brakeLights());
  if(room.setup?.rule==='drift')room.score(driftState.total+driftState.current*driftState.mult);
 }
@@ -1489,7 +1554,7 @@ function startRace(){
    if(show)rivals.push(car);
  }
  state='countdown';remaining=3;elapsed=0;viewMode=freeDrive()?3:0;alertLife=0;wasOff=false;
- Object.assign(player,{s:hasRivals()?-42:startDistance,lane:isDuel()?room.myGridLane():hasRivals()?2.25:0,v:0,gear:1,reverseHold:0,h:0,steer:0,roll:0,pitch:0,yawRate:0,slip:0,finish:null,contact:0});
+ Object.assign(player,{lastImpact:0,pushSpeed:0,s:hasRivals()?-42:startDistance,lane:isDuel()?room.myGridLane():hasRivals()?2.25:0,v:0,gear:1,reverseHold:0,h:0,steer:0,roll:0,pitch:0,yawRate:0,slip:0,finish:null,contact:0});
  sampleTrace(raceTrace,0,0,{});
  (onRunway()?runwayScene:worlds.actors).add(carRoot);
  stage.sprintFinish.visible=!onRunway()&&total<LENGTH;
@@ -1910,6 +1975,10 @@ function step(dt){
  inputs.topScale=tune.top*um.topScale;
  inputs.powerScale=um.powerScale*(simState.launchBoostTimer>0?1.18:1);
  inputs.driftScale=tune.drift*dm.driftAngle;
+ if(isDuel()&&room?.play&&!room.anyHumanFinished()){
+   const play=room.play,me=play.cars[room.host?0:1];
+   drivePower(me,p,inputs,dt,elapsed,play.rule==='bumper',(primaryFriendPose()?.s??p.s)-p.s);
+ }
  const bendNow=onRunway()?0:curvature(p.s,12);
  const grass=driveCar(p,inputs,road.grade,bendNow,wing,dt,onRunway());
  const kphNow=Math.abs(p.v)*3.6;
@@ -2363,6 +2432,10 @@ function renderFrame(dt,alpha=1){
  }
  if(isDuel()&&room){
    syncFriendCars();
+   if(playFX&&room.play){
+     const other=primaryFriendPose();
+     playFX.update(room.play,room.host?[car,other]:[other,car],room.host?0:1,elapsed);
+   }
    for(const r of room.remoteRacers()){
      friendCars.get(r.slot)?.update(r.finish===null?friendPoses.get(r.slot):null,car,viewMode,lookingBack);
    }
@@ -2534,7 +2607,7 @@ window.addEventListener('keydown',e=>{
    if(em)room.emote(em.id);
  }
  else if(e.code==='KeyC'&&state==='race')$('camera').click();
- else if(e.code==='KeyB'&&state==='race'){e.preventDefault();useBoost();}
+ else if((e.code==='KeyB'||(e.code==='KeyE'&&isDuel()&&room?.play))&&state==='race'){e.preventDefault();useBoost();}
  else if(e.code==='KeyG')toggleGhost();
  else if(e.code==='KeyL'&&(state==='race'||state==='countdown')&&!inTestDrive()){e.preventDefault();setLamps(!lampsOn);announce('车灯 · '+(lampsOn?'开':'关'),1);}
  else if(e.code==='KeyP'||e.code==='Escape'){if(state==='help'||state==='shop')overlayResume();else if(state==='garage'&&previewCabin)setCabinPreview(false);else pause();}
@@ -2651,7 +2724,7 @@ async function boot(){
  updateGarage();showWing();garage();paintDaily();paintCareerBtn();paintProgressionUI();paintDriveMode();paintLineToggle();frame(performance.now());
  invited();
  if(location.search.includes('qa=1'))window.__qa={
-   friend:()=>room?{phase:room.phase,transport:room.transport,error:room.error,host:room.host,slot:room.slot,
+   friend:()=>room?{phase:room.phase,transport:room.transport,network:room.network(),play:room.play,error:room.error,host:room.host,slot:room.slot,
      playerCount:room.playerCount(),aiCount:room.aiCount(),roster:room.roster(),
      round:room.round,setup:room.setup,paint:room.paint,otherPaint:room.otherPaint,wins:{...room.wins},lastEmote:room.lastEmote,
      localDrift:room.localDrift,otherDrift:room.otherDrift,
