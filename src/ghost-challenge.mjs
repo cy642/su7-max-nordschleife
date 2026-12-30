@@ -6,6 +6,9 @@ import {DRIVE_MODES} from './sim-telemetry.mjs';
 import {GHOST_DT} from './ghost.mjs';
 
 const MAGIC = 0x35;
+const EVEN_TIMING = 0x10; // Spare setup bit. Legacy 3.5 recordings use a fixed stride.
+const MAX_TIME_CS = 720000;
+const MAX_FRAMES = 360;
 const ROUTE_IDS = ['nord', 'duku', 'subsea', 'canyon', 'harbor', 'fuji', 'sakura', 'cyber', 'volcano'];
 const VEHICLE_IDS = ['su7', 'max', 'ultra', 'yu7gt', 'visiongt'];
 const WEATHER_IDS = ['clear', 'sunset', 'rain', 'fog'];
@@ -132,19 +135,29 @@ export function encodeChallenge(input, maxFrames = 190) {
   if (!rec || !Array.isArray(rec.s) || rec.s.length < 2 ||
       rec.lane?.length !== rec.s.length || rec.h?.length !== rec.s.length) return null;
   const timeVal = Number(input.time);
-  if (!Number.isFinite(timeVal) || timeVal < 0.5 || timeVal > 7200) return null;
+  if (!Number.isFinite(timeVal) || timeVal < 0.5 || timeVal > MAX_TIME_CS / 100) return null;
+  const timeCs = Math.round(timeVal * 100);
   const driftVal = Math.max(0, Math.min(999999, Math.round(Number(input.drift || 0))));
 
   const n = rec.s.length;
-  const stride = Math.max(1, Math.ceil((n - 1) / Math.max(12, maxFrames - 1)));
-  const dtCs = Math.round(GHOST_DT * stride * 100);
-  const idxList = [];
-  for (let i = 0; i < n; i += stride) idxList.push(i);
-  if (idxList.at(-1) !== n - 1) idxList.push(n - 1);
-
-  const sq = idxList.map(i => Math.round(rec.s[i] * S_SCALE));
-  const lq = idxList.map(i => Math.round(Math.max(-11.5, Math.min(11.5, rec.lane[i])) * L_SCALE));
-  const hq = idxList.map(i => Math.round(Math.max(-1.1, Math.min(1.1, rec.h[i] || 0)) * H_SCALE));
+  const limit = Math.min(MAX_FRAMES, Math.max(13, Math.floor(maxFrames)));
+  if (!Number.isFinite(limit)) return null;
+  const stride = Math.ceil((n - 1) / (limit - 1));
+  const count = Math.ceil((n - 1) / stride) + 1;
+  const dtCs = Math.round(timeCs / (count - 1));
+  // Distribute the final partial interval across all samples. Even a long
+  // ghost now reaches the end of its trace at the time printed on the card.
+  const sq = [], lq = [], hq = [];
+  for (let j = 0; j < count; j++) {
+    const pos = (n - 1) * j / (count - 1);
+    const i = Math.min(n - 2, Math.floor(pos));
+    const at = arr => arr[i] + (arr[i + 1] - arr[i]) * (pos - i);
+    const s = at(rec.s), lane = at(rec.lane), h = at(rec.h);
+    if (![s, lane, h].every(Number.isFinite) || s < -200 || s > ROUTES[input.route].length + 250) return null;
+    sq.push(Math.round(s * S_SCALE));
+    lq.push(Math.round(Math.max(-11.5, Math.min(11.5, lane)) * L_SCALE));
+    hq.push(Math.round(Math.max(-1.1, Math.min(1.1, h)) * H_SCALE));
+  }
 
   const u = input.upgrades || {};
   const clampLv = v => Math.max(0, Math.min(3, Math.floor(Number(v || 0))));
@@ -157,13 +170,13 @@ export function encodeChallenge(input, maxFrames = 190) {
     MAGIC,
     (routeIdx & 0x0f) | ((vehicleIdx & 0x07) << 4) | (modeBit << 7),
     (eventIdx & 0x03) | ((weatherIdx & 0x03) << 2) | ((diffIdx & 0x03) << 4) | ((sectorIdx & 0x03) << 6),
-    (tuneIdx & 0x03) | ((dmodeIdx & 0x03) << 2),
+    (tuneIdx & 0x03) | ((dmodeIdx & 0x03) << 2) | EVEN_TIMING,
     upgradeByte,
     pr, pg, pb,
     nameBytes.length,
     ...nameBytes
   ];
-  pushUVar(out, Math.round(timeVal * 100));
+  pushUVar(out, timeCs);
   pushUVar(out, driftVal);
   pushUVar(out, dtCs);
   pushUVar(out, sq.length);
@@ -180,7 +193,8 @@ export function encodeChallenge(input, maxFrames = 190) {
     pushSVar(out, lq[i] - lq[i - 1]);
     pushSVar(out, hq[i] - hq[i - 1]);
   }
-  return toBase64Url(new Uint8Array(out));
+  const token = toBase64Url(new Uint8Array(out));
+  return decodeChallenge(token) ? token : null;
 }
 
 export function decodeChallenge(rawInput) {
@@ -214,7 +228,12 @@ export function decodeChallenge(rawInput) {
     const drift = r.uvar();
     const dtCs = r.uvar();
     const count = r.uvar();
-    if (timeCs < 50 || timeCs > 720000 || drift > 999999 || dtCs < 5 || dtCs > 500 || count < 2 || count > 360) return null;
+    if (timeCs < 50 || timeCs > MAX_TIME_CS || drift > 999999 || dtCs < 5 || count < 2 || count > MAX_FRAMES) return null;
+    const evenTiming = Boolean(b3 & EVEN_TIMING);
+    if (evenTiming && dtCs !== Math.round(timeCs / (count - 1))) return null;
+    // Older long-lap links also work. Their last stride can be partial,
+    // but every preceding sample must fit inside the recorded run.
+    if (!evenTiming && dtCs > 500 && (dtCs > timeCs || (count - 2) * dtCs > timeCs + GHOST_DT * 100)) return null;
 
     const sArr = new Float32Array(count);
     const laneArr = new Float32Array(count);
@@ -255,7 +274,7 @@ export function decodeChallenge(rawInput) {
       aero:  (uByte >> 6) & 0x03
     };
     const time = timeCs / 100;
-    const dt = dtCs / 100;
+    const dt = evenTiming ? time / (count - 1) : dtCs / 100;
     return {
       token,
       name,
@@ -294,7 +313,7 @@ export function compareChallenge(challenge, myTime, myDrift = 0) {
   return {won, draw: false, diffText: (won ? '快 ' : '慢 ') + (Math.abs(myCs - targetCs) / 100).toFixed(2) + ' s'};
 }
 
-export function challengeShareText(challenge, timeString, baseUrl = 'https://cy642.github.io/su7-max-nordschleife/?v=3.5') {
+export function challengeShareText(challenge, timeString, baseUrl = 'https://cy642.github.io/su7-max-nordschleife/?v=3.5.1') {
   const routeName = ROUTES[challenge.route]?.name || challenge.route;
   const carName = VEHICLES[challenge.vehicle]?.name || challenge.vehicle;
   const mark = challenge.eventType === 'drift'

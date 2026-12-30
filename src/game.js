@@ -1,6 +1,7 @@
 import {Peer} from 'peerjs';
 import {DUEL_EMOTES,FriendRoom,gridLane,parseRoom,raceGap} from './friend-room.mjs';
 import {createMqttRelay} from './ws-relay.mjs';
+import {roomPrivacy} from './relay-privacy.mjs';
 import {friendScreens} from './friend-screens.js';
 import {createFriendCar} from './friend-car.js';
 import {encodeChallenge,decodeChallenge,compareChallenge,challengeShareText,readDriverName,escapeHtml} from './ghost-challenge.mjs';
@@ -318,7 +319,7 @@ function toggleGhost(){
  if(state!=='race'&&state!=='countdown')return;
  if(!['time','practice','drift'].includes(eventType))return;
  ghostOn=!ghostOn;
- try{localStorage.setItem('nordrun.ghost',ghostOn?'on':'off');}catch{}
+ try{if(!activeChallenge)localStorage.setItem('nordrun.ghost',ghostOn?'on':'off');}catch{}
  paintGhostToggle();
  announce((activeChallenge?'战书幽灵 · ':'幽灵车 · ')+(ghostOn?'开':'关'),1.1);
 }
@@ -435,7 +436,7 @@ function radarPoints(vals){
  function cycleDriveMode(){
   const idx=(DRIVE_MODE_ORDER.indexOf(driveMode)+1)%DRIVE_MODE_ORDER.length;
   driveMode=DRIVE_MODE_ORDER[idx];
-  try{if(!isDuel())localStorage.setItem('nordrun.driveMode',driveMode);}catch{}
+  try{if(!isDuel()&&!activeChallenge)localStorage.setItem('nordrun.driveMode',driveMode);}catch{}
   paintDriveMode();
   const m=getDriveMode(driveMode);
   announce('电控模式 · '+m.name+' ('+m.label+')',1.4);beep(true);
@@ -799,7 +800,7 @@ bind('snapBtn',()=>{
  c.font='600 '+Math.round(barH*.24)+'px Consolas,"Microsoft YaHei",monospace';
  const meta=(modeBeforePhoto==='garage'?'PERFORMANCE SHOWROOM':routeInfo.name+' · '+Math.round(Math.abs(player.v)*3.6)+' KM/H · '+getWeather(weatherId).label);
  c.textAlign='right';
- c.fillText(meta+'  |  NORDRUN 3.5',w-padX,cy);
+ c.fillText(meta+'  |  NORDRUN 3.5.1',w-padX,cy);
  // Shutter flash + download
  const flash=document.createElement('div');flash.className='shutterFlash';app.append(flash);
  setTimeout(()=>flash.remove(),450);
@@ -1134,11 +1135,11 @@ function clearActiveChallenge(){
  activeChallenge=null;
  if(challengeCar){challengeCar.dispose();challengeCar=null;}
  if(challengeSoloSetup){
-   ({routeInfo,vehicle,weatherId,eventType,mode,sector,difficulty,tuneId,driveMode,wing,wingOpen}=challengeSoloSetup);
+   ({routeInfo,vehicle,weatherId,eventType,mode,sector,difficulty,tuneId,driveMode,wing,wingOpen,ghostOn}=challengeSoloSetup);
    challengeSoloSetup=null;mapRoute='';player.vehicleId=vehicle.id;
    $('event').value=eventType;$('sector').value=sector;$('difficulty').value=difficulty;
    demoControls?.setVehicle(vehicle.id);model?.setVehicle(vehicle.id);model?.updateWing(wing);
-   paintVehicleInfo();paintWeather();paintTune();paintDriveMode();paintDifficulty();
+   paintVehicleInfo();paintWeather();paintTune();paintDriveMode();paintDifficulty();paintGhostToggle();
  }
  if(location.hash.startsWith('#challenge=')){
    try{history.replaceState(null,'',location.pathname+location.search);}catch{}
@@ -1146,7 +1147,7 @@ function clearActiveChallenge(){
 }
 function startChallengeRace(chal){
  if(!ready||!chal)return;
- challengeSoloSetup??={routeInfo,vehicle,weatherId,eventType,mode,sector,difficulty,tuneId,driveMode,wing,wingOpen};
+ challengeSoloSetup??={routeInfo,vehicle,weatherId,eventType,mode,sector,difficulty,tuneId,driveMode,wing,wingOpen,ghostOn};
  activeChallenge=chal;
  routeInfo=ROUTES[chal.route];
  vehicle=getVehicle(chal.vehicle);player.vehicleId=vehicle.id;
@@ -1156,10 +1157,9 @@ function startChallengeRace(chal){
  sector=chal.sector||'carousel';
  difficulty=chal.difficulty||'sport';
  tuneId=chal.tune||'balanced';
- driveMode=chal.driveMode||'sport';
- wing=0;wingOpen=false;mapRoute='';
+ mapRoute='';
  selectTrack(routeInfo.id);roadMap=createMap(routeInfo);
- demoControls.setVehicle(vehicle.id);model.setVehicle(vehicle.id);model.updateWing(0);
+ demoControls.setVehicle(vehicle.id);model.setVehicle(vehicle.id);
  applyPaint();
  ghostOn=true;
  startRace();
@@ -1197,6 +1197,11 @@ function invited(){
 }
 window.addEventListener('hashchange',invited);
 function handleFriendEvent(ev){
+ if(ev.type==='relay-connecting'){
+   const node=$('connectProgress');
+   if(node)node.textContent='正在通过中继加入…请让房主保持游戏在前台。';
+   return;
+ }
  if(!room)return;
  if(ev.type==='emote'){
    friends.showEmote(ev.from,ev.text,ev.name);
@@ -1235,9 +1240,9 @@ function honkFriend(){
 }
 bind('hornBtn',honkFriend);
 
-function connectFriend(host,code,setup){
+async function connectFriend(host,code,setup,relayOnly=false){
  if(room||state!=='friends')return;
- dialog(host?'正在创建房间…':'正在连接好友…','<p>正在建立连接（优先直连，受限网络自动切换加密中继），请保持游戏在前台。</p>',[['取消连接',leaveFriends]]);
+ dialog(host?'正在创建房间…':'正在连接好友…','<p id="connectProgress" role="status">正在建立连接，请保持游戏在前台。</p>',[['取消连接',leaveFriends]]);
  // PeerJS's built-in eu-0/us-0 TURN servers are offline (NXDOMAIN), which caused ICE stalls.
  // Use live domestic-first STUN servers for P2P, backed by automatic WSS relay fallback.
  const config={
@@ -1250,14 +1255,19 @@ function connectFriend(host,code,setup){
    ],
    sdpSemantics:'unified-plan'
  };
- const forceRelay=location.search.includes('relay=1');
- const RelayOnlyPeer=class{on(){}destroy(){}};
+ const forceRelay=relayOnly||new URLSearchParams(location.search).get('relay')==='1';
  const myPaint=getPaint(paintMap[vehicle.id]||'stock',vehicle).hex;
- const session=room=new FriendRoom({Peer:forceRelay?RelayOnlyPeer:Peer,config,relay:createMqttRelay,relayDelay:forceRelay?0:5500,host,code,setup,paint:myPaint,name:driverNick,prepare:prepareDuel,
+ const session=room=new FriendRoom({Peer:forceRelay?null:Peer,config,host,code,setup,paint:myPaint,name:driverNick,prepare:prepareDuel,
    onEvent:ev=>{if(room===session)handleFriendEvent(ev);},
    change:()=>{if(room===session)showRoom();}});
- session.open();
- if(forceRelay&&!host)session.switchToRelay();
+ try{
+   const {topic,codec}=await roomPrivacy(session.code);
+   session.relayFactory=opts=>createMqttRelay({...opts,code:topic,codec});
+ }catch{
+   if(forceRelay)return session.fail('当前环境无法启用加密中继，请用最新版浏览器打开 HTTPS 网页。');
+ }
+ // The user can cancel and create a different room while keys are prepared.
+ if(room===session&&!session.closed)session.open();
 }
 function showRoom(){
  if(room.phase!=='racing'||room.localFinish!==null)clearInterval(duelTimer);
@@ -1436,6 +1446,11 @@ function garage(){
 function startRace(){
  if(!ready)return;
  if(state==='photo')closePhoto();
+ if(activeChallenge){
+   // Restarts use the original invitation's setup as well.
+   driveMode=activeChallenge.driveMode;
+   wing=0;wingOpen=false;model.updateWing(0);
+ }
  audio.grid();tunnelCover=0;
  setCabinPreview(false);closeDialog();resetKeys();toggleShell(true);
  if(isCupEvent()){
@@ -1465,7 +1480,7 @@ function startRace(){
  }else if(eventType==='elimination'){rounds=eliminationRounds(total);gates=rounds.map(r=>r.line);}
  guide=onRunway()?null:makeGuide(racingLine?.gates);
  cacheMap();moveChallengeMarker();
- if(eventType==='time'){try{const saved=JSON.parse(localStorage.getItem(bestKey()+'.splits'));if(Array.isArray(saved)&&saved.length===3&&saved.every(Number.isFinite))previousSplits=saved;}catch{}}
+ if(eventType==='time'&&!activeChallenge){try{const saved=JSON.parse(localStorage.getItem(bestKey()+'.splits'));if(Array.isArray(saved)&&saved.length===3&&saved.every(Number.isFinite))previousSplits=saved;}catch{}}
  const duelAiCount=isDuel()?(room?.aiCount()||0):0;
  rivals.length=0;
  for(const [idx,car] of carPool.entries()){
@@ -1577,8 +1592,9 @@ function settleRewardBanner(summary){
 
 function resultDialog(title,rows,promote=false,won=promote,meta={}){
  state='finished';updateHUD();
+ const careerRun=!inTestDrive()&&!activeChallenge;
  let streakCount=0;
- if(!inTestDrive()&&isTodayDaily()){
+ if(careerRun&&isTodayDaily()){
    const today=localDateKey();
    if(won){
      const streak=nextStreak(loadStreak(),today);streakCount=streak.count;
@@ -1589,8 +1605,8 @@ function resultDialog(title,rows,promote=false,won=promote,meta={}){
    }
    paintDaily();
  }
- const unlocks=logCareer({finished:meta.finished??true,won,medalId:meta.medalId,streak:streakCount});
- const rewardHtml=settleRewardBanner({finished:meta.finished??true,won,podium:hasRivals()&&rank()<=3,medalId:meta.medalId});
+ const unlocks=careerRun?logCareer({finished:meta.finished??true,won,medalId:meta.medalId,streak:streakCount}):'';
+ const rewardHtml=careerRun?settleRewardBanner({finished:meta.finished??true,won,podium:hasRivals()&&rank()<=3,medalId:meta.medalId}):'';
  let comparison='';
  if(inTestDrive()){
    const venue=freeDrive()&&routeInfo.id!=='nord'?eventType+'.'+routeInfo.id:eventType;
@@ -1604,6 +1620,7 @@ function resultDialog(title,rows,promote=false,won=promote,meta={}){
  const canShareChal=(meta.finished??true)&&['time','practice','drift'].includes(eventType)&&ghostRec?.s.length>=2;
  if(activeChallenge&&(meta.finished??true)){
    const cmp=compareChallenge(activeChallenge,elapsed,driftState.total);
+   won=cmp.won;
    const theirMark=activeChallenge.eventType==='drift'
      ?(activeChallenge.drift+' 分 · '+timeString(activeChallenge.time))
      :timeString(activeChallenge.time);
@@ -1693,6 +1710,16 @@ function finish(){
  player.finish=elapsed;
  bankDrift(driftState);
  sampleTrace(raceTrace,elapsed+.5,player.v,{});
+ // Borrowed upgrades are valid only against the sender. Do not enter the
+ // solo PB, sector, drift record or saved replay settlement paths below.
+ if(activeChallenge){
+   const rows=[resultRow('赛程',((total-startDistance)/1000).toFixed(3)+' KM')];
+   if(eventType==='time')splits.forEach((t,i)=>rows.push(resultRow('第 '+(i+1)+' 段',timeString(t-(splits[i-1]||0)))));
+   if(eventType==='drift')rows.push(resultRow('最高单次连击',driftState.bestCombo+' 分'),resultRow('有效漂移次数',driftState.count+' 次'));
+   rows.push(resultRow('战书挑战','不计入个人纪录和生涯'));
+   resultDialog('幽灵战书结算',rows);
+   return;
+ }
  if(pursuit||racingLine){
    const qualified=!racingLine||racingLine.hits>=racingLine.required;
    const score=elapsed+(racingLine?racingLine.misses*MISS_SECONDS:0);
@@ -1729,7 +1756,7 @@ function finish(){
  const score=isRadar?radarSpeeds.reduce((sum,v)=>sum+v,0)/radarSpeeds.length:elapsed;
  const improved=!old||(isRadar?score>old:score<old);
  if(improved){try{localStorage.setItem(bestKey(),String(score));if(eventType==='time')localStorage.setItem(bestKey()+'.splits',JSON.stringify(splits));}catch{}}
- if(ghostRec&&(eventType==='time'||eventType==='practice')&&!activeChallenge){
+ if(ghostRec&&(eventType==='time'||eventType==='practice')){
    try{const gKey=bestKey()+'.ghost';if(improved||!localStorage.getItem(gKey))localStorage.setItem(gKey,JSON.stringify(encodeGhost(ghostRec)));}catch{}
  }
  const rows=[resultRow('赛程',((total-startDistance)/1000).toFixed(3)+' KM')];

@@ -5,7 +5,11 @@ const BROKERS = [
   'wss://broker.hivemq.com:8884/mqtt'
 ];
 const TOPIC_PREFIX = 'nordrun/duel/v1/';
-const EPHEMERAL = new Set(['pose', 'ai', 'score', 'ping', 'pong']);
+const TELEMETRY = new Set(['pose', 'ai', 'score']);
+const EPHEMERAL = new Set([...TELEMETRY, 'frame', 'ping', 'pong']);
+// MQTT QoS 0 may lose a control message even if the socket stays open.
+// Confirm ordered state transitions per peer; never replay old telemetry.
+const CONTROL = new Set(['offer','hello','setup','roster','ready','load','loaded','go','finish','result']);
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
@@ -42,7 +46,6 @@ class RelayPeerConn {
     this.peer = peerSid;
     this.open = true;
     this.isRelay = true;
-    this.bufferSize = 0;
     this.listeners = new Map();
   }
   on(event, fn) {
@@ -53,22 +56,29 @@ class RelayPeerConn {
   emit(event, ...args) {
     for (const fn of [...(this.listeners.get(event) || [])]) fn(...args);
   }
+  get bufferSize() { return this.hub.bufferSize; }
   send(data) {
     if (!this.open || this.hub.closed) throw new Error('relay channel unavailable');
-    this.hub.sendTo(this.peer, data);
+    if (!this.hub.sendTo(this.peer, data)) throw new Error('relay queue full');
   }
   close() {
     if (!this.open) return;
     this.open = false;
     this.hub.peers.delete(this.peer);
+    this.hub.controls.delete(this.peer);
     this.emit('close');
   }
 }
 
 export class MqttRelayConn {
-  constructor({host, code, brokers = BROKERS, maxRecoveries = 4, retryDelayMs = 320, WebSocketImpl = globalThis.WebSocket}) {
+  constructor({host, code, codec = null, brokers = BROKERS, maxRecoveries = 4, retryDelayMs = 320, WebSocketImpl = globalThis.WebSocket}) {
     this.host = host;
     this.code = code;
+    this.codec = codec;
+    // open is the logical link. A replacement socket cannot carry traffic
+    // until it has completed both CONNECT and SUBSCRIBE.
+    this.subscribed = false;
+    this.sending = null;
     this.brokers = brokers;
     this.maxRecoveries = maxRecoveries;
     this.retryDelayMs = retryDelayMs;
@@ -76,10 +86,12 @@ export class MqttRelayConn {
     this.sid = (host ? 'h' : 'g') + randId();
     this.peerSid = null;
     this.peers = new Map();
+    this.controls = new Map();
+    this.frame = new Map();
+    this.frameTimer = null;
     this.pending = [];
     this.open = false;
     this.closed = false;
-    this.bufferSize = 0;
     this.isRelay = true;
     this.listeners = new Map();
     this.brokerIdx = 0;
@@ -98,21 +110,39 @@ export class MqttRelayConn {
     this.listeners.get(event).push(fn);
     return this;
   }
+  get bufferSize() {
+    // One host publishes to several virtual peers in the same frame.
+    // A single in-flight encode must not starve the remaining peers.
+    return !this.subscribed || this.ws?.bufferedAmount > 8192 || this.pending.length >= 8 ? 1 : 0;
+  }
   listenerCount(event) {
     return this.listeners.get(event)?.length || 0;
   }
   emit(event, ...args) {
     for (const fn of [...(this.listeners.get(event) || [])]) fn(...args);
   }
+  paired() {
+    return !!this.peerSid || this.peers.size > 0;
+  }
   hopBroker() {
-    if (this.closed || this.brokers.length < 2) return;
-    this.clearTimers();
-    if (this.ws) {
-      try { this.ws.onopen = this.ws.onmessage = this.ws.onerror = this.ws.onclose = null; this.ws.close(); } catch {}
-      this.ws = null;
-    }
-    this.currentUrl = this.brokers[this.brokerIdx++ % this.brokers.length];
+    if (this.closed || !this.subscribed || this.paired() || this.brokers.length < 2) return;
+    // dial() alone advances the cursor. Ignore repeated hops during a handshake.
+    this.resetSocket();
     this.dial(true, true);
+  }
+  resetSocket() {
+    this.clearTimers();
+    this.subscribed = false;
+    this.sending = null;
+    this.frame.clear();
+    clearTimeout(this.frameTimer);
+    this.frameTimer = null;
+    this.pending = this.pending.filter(item => !item.ephemeral);
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
+      try { ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null; ws.close(); } catch {}
+    }
   }
   scheduleRecovery() {
     if (this.closed || this.reconnectTimer) return;
@@ -120,71 +150,58 @@ export class MqttRelayConn {
       this.terminate(true);
       return;
     }
-    this.recoveries++;
-    this.clearTimers();
-    if (this.ws) {
-      try { this.ws.onopen = this.ws.onmessage = this.ws.onerror = this.ws.onclose = null; this.ws.close(); } catch {}
-      this.ws = null;
-    }
-    const delay = this.retryDelayMs * this.recoveries;
+    // Paired drivers must stay on the same broker. During discovery retry
+    // the alternative if a new socket fails before its subscription opens.
+    const advance = !this.subscribed && !this.paired();
+    this.resetSocket();
+    const delay = this.retryDelayMs * ++this.recoveries;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      this.dial(true, this.recoveries > 2);
+      this.dial(true, advance);
     }, delay);
   }
   dial(recovering = false, advanceBroker = false) {
     if (this.closed) return;
     if (!recovering && this.brokerIdx >= this.brokers.length) {
-      this.terminate(true);
+      // A constructor can fail synchronously, before listeners are attached.
+      queueMicrotask(() => this.terminate(true));
       return;
     }
-    const url = (recovering && !advanceBroker && this.currentUrl)
-      ? this.currentUrl
-      : (this.currentUrl = this.brokers[this.brokerIdx++ % this.brokers.length]);
-    this.clearTimers();
+    if (!recovering || advanceBroker || !this.currentUrl) {
+      this.currentUrl = this.brokers[this.brokerIdx++ % this.brokers.length];
+    }
     let ws;
+    const retry = () => {
+      if (this.closed || this.ws !== ws) return;
+      if (this.open) this.scheduleRecovery();
+      else { this.resetSocket(); this.dial(); }
+    };
     try {
-      ws = this.ws = new this.WebSocketImpl(url, 'mqtt');
+      ws = this.ws = new this.WebSocketImpl(this.currentUrl, 'mqtt');
       ws.binaryType = 'arraybuffer';
     } catch {
       if (this.open) this.scheduleRecovery();
-      else this.dial(false);
+      else { this.resetSocket(); this.dial(); }
       return;
     }
-    let settled = false;
-    const retry = () => {
-      if (settled || this.closed) return;
-      settled = true;
-      this.clearTimers();
-      try { ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null; ws.close(); } catch {}
-      if (this.ws === ws) this.ws = null;
-      if (this.open) this.scheduleRecovery();
-      else this.dial(false);
+    let connected = false;
+    let incoming = Promise.resolve();
+    const write = bytes => {
+      try { ws.send(bytes); } catch { retry(); }
     };
     this.connectTimer = setTimeout(retry, 7500);
     ws.onopen = () => {
       if (this.closed || ws !== this.ws) return;
       // MQTT 3.1.1 CONNECT: protocol MQTT(4), cleanSession(0x02), keepAlive=30s
       const clientId = 'nr-' + this.code.slice(0, 4) + '-' + this.sid + (this.recoveries ? '-' + this.recoveries : '');
-      ws.send(mqttPacket(0x10, [...strField('MQTT'), 4, 2, 0, 30, ...strField(clientId)]));
+      write(mqttPacket(0x10, [...strField('MQTT'), 4, 2, 0, 30, ...strField(clientId)]));
     };
-    ws.onerror = () => {
-      if (ws !== this.ws) return;
-      if (!settled) retry();
-      else if (this.open) this.scheduleRecovery();
-      else this.terminate(true);
-    };
-    ws.onclose = () => {
-      if (ws !== this.ws) return;
-      if (!settled) retry();
-      else if (this.open) this.scheduleRecovery();
-      else this.terminate(false);
-    };
+    ws.onerror = ws.onclose = retry;
     ws.onmessage = ev => {
       if (this.closed || ws !== this.ws) return;
       const u = new Uint8Array(ev.data);
       let off = 0;
-      while (off < u.length) {
+      while (ws === this.ws && off < u.length) {
         const hdr = u[off++];
         let mult = 1, rem = 0, b;
         do {
@@ -198,83 +215,187 @@ export class MqttRelayConn {
         off += rem;
         const kind = hdr >> 4;
         if (kind === 2) { // CONNACK
-          if (payload[1] !== 0) { retry(); return; }
-          ws.send(mqttPacket(0x82, [0, 1, ...strField(this.subTopic), 0]));
+          if (connected || payload.length !== 2 || payload[1] !== 0) { retry(); return; }
+          connected = true;
+          write(mqttPacket(0x82, [0, 1, ...strField(this.subTopic), 0]));
         } else if (kind === 9) { // SUBACK
-          if (settled) continue;
-          settled = true;
+          if (this.subscribed) continue;
+          if (!connected || payload.length !== 3 || payload[0] !== 0 || payload[1] !== 1 || payload[2] !== 0) {
+            retry(); return;
+          }
+          this.subscribed = true;
           clearTimeout(this.connectTimer);
           this.connectTimer = null;
           const wasOpen = this.open;
           this.open = true;
           this.recoveries = 0;
           this.keepalive = setInterval(() => {
-            if (this.ws?.readyState === 1) this.ws.send(new Uint8Array([0xC0, 0x00]));
+            if (ws === this.ws && ws.readyState === 1) write(new Uint8Array([0xC0, 0x00]));
           }, 18000);
           this.flushPending();
-          if (!wasOpen) this.emit('open');
+          if (!wasOpen && ws === this.ws) this.emit('open');
         } else if (kind === 3) { // PUBLISH
           const tlen = (payload[0] << 8) | payload[1];
           const qos = (hdr >> 1) & 3;
           const start = 2 + tlen + (qos ? 2 : 0);
-          if (start >= payload.length) continue;
-          let env;
-          try { env = JSON.parse(dec.decode(payload.subarray(start))); } catch { continue; }
-          if (!env || typeof env !== 'object' || typeof env.f !== 'string' || env.f === this.sid) continue;
-          if (env.t && env.t !== '*' && env.t !== this.sid) continue;
-          if (!env.d || typeof env.d !== 'object') continue;
-          if (this.host && this.listenerCount('connection') > 0) {
-            let vconn = this.peers.get(env.f);
-            if (!vconn) {
-              if (env.d.kind !== 'relay-join') continue;
-              vconn = new RelayPeerConn(this, env.f);
-              this.peers.set(env.f, vconn);
-              this.emit('connection', vconn);
-            }
-            vconn.emit('data', env.d);
-            continue;
+          if (!connected || (hdr & 1) || start >= payload.length) continue;
+          const raw = payload.subarray(start);
+          if (!this.codec) this.receiveText(dec.decode(raw));
+          else {
+            // Use one ordered decode chain per socket. A discarded packet
+            // must never block or reorder the following control packets.
+            incoming = incoming.then(async () => {
+              if (ws !== this.ws) return;
+              let text;
+              try { text = await this.codec.decode(raw); } catch { return; }
+              if (ws === this.ws) this.receiveText(text);
+            });
           }
-          if (this.host) {
-            if (this.peerSid && env.f !== this.peerSid) {
-              if (env.d.kind === 'relay-join') this.sendTo(env.f, {kind: 'full'});
-              continue;
-            }
-            if (!this.peerSid && env.d.kind === 'relay-join') this.peerSid = env.f;
-          } else if (!this.peerSid) {
-            this.peerSid = env.f;
-          } else if (env.f !== this.peerSid) {
-            continue;
-          }
-          this.emit('data', env.d);
         }
       }
     };
   }
-  flushPending() {
-    if (!this.pending.length || this.ws?.readyState !== 1) return;
-    const items = this.pending;
-    this.pending = [];
-    for (const {targetSid, data} of items) {
-      this.sendTo(targetSid, data);
+  stream(id) {
+    if (!this.controls.has(id)) this.controls.set(id,{sent:0,received:0,pending:[]});
+    return this.controls.get(id);
+  }
+  receiveText(text) {
+    let env;
+    try { env = JSON.parse(text); } catch { return; }
+    if (!env || typeof env !== 'object' || typeof env.f !== 'string' || env.f === this.sid) return;
+    if (!env.d || typeof env.d !== 'object') return;
+    if (env.t && env.t !== '*' && env.t !== this.sid) return;
+    if (env.d.kind === 'frame') {
+      if (this.host || env.f !== this.peerSid || !Array.isArray(env.d.items)) return;
+      for (const item of env.d.items.slice(0, 9)) {
+        if (this.closed) return;
+        if (Array.isArray(item?.ids) && item.ids.includes(this.sid) && TELEMETRY.has(item.d?.kind)) {
+          this.deliver({f:env.f, d:item.d});
+        }
+      }
+      return;
+    }
+    if (this.host && this.listenerCount('connection') && !this.peers.has(env.f) && env.d.kind !== 'relay-join') return;
+    if (this.peerSid && env.f !== this.peerSid) return;
+    if (env.t === this.sid) {
+      const stream=this.stream(env.f);
+      if (Number.isSafeInteger(env.ack) && env.ack>0 && env.ack<=stream.sent) {
+        while (stream.pending.length && stream.pending[0].n<=env.ack) stream.pending.shift();
+      }
+      if (env.d.kind==='ping' && Array.isArray(env.retry)) {
+        for (const item of env.retry.slice(0,8)) {
+          if (this.closed) return;
+          if (item?.n!==stream.received+1 || !CONTROL.has(item.d?.kind)) continue;
+          stream.received=item.n;
+          this.deliver({f:env.f,d:item.d});
+        }
+      }
+      if (env.n!=null) {
+        if (!CONTROL.has(env.d.kind) || env.n!==stream.received+1) return;
+        stream.received=env.n;
+      }
+    }
+    if (!this.closed) this.deliver(env);
+  }
+  deliver(env) {
+    if (this.host && this.listenerCount('connection') > 0) {
+      let vconn = this.peers.get(env.f);
+      if (!vconn) {
+        if (env.d.kind !== 'relay-join') return;
+        vconn = new RelayPeerConn(this, env.f);
+        this.peers.set(env.f, vconn);
+        this.emit('connection', vconn);
+      }
+      if (vconn.open) vconn.emit('data', env.d);
+      return;
+    }
+    if (this.host) {
+      if (this.peerSid && env.f !== this.peerSid) {
+        if (env.d.kind === 'relay-join') this.sendTo(env.f, {kind: 'full'});
+        return;
+      }
+      if (!this.peerSid && env.d.kind === 'relay-join') this.peerSid = env.f;
+    } else if (!this.peerSid) {
+      this.peerSid = env.f;
+    } else if (env.f !== this.peerSid) {
+      return;
+    }
+    this.emit('data', env.d);
+  }
+  async flushPending() {
+    const ws = this.ws;
+    if (!this.subscribed || this.sending === ws || !this.pending.length) return;
+    this.sending = ws;
+    try {
+      while (this.pending.length && this.ws === ws) {
+        const {text} = this.pending[0];
+        let payload;
+        try {
+          payload = this.codec ? await this.codec.encode(text) : enc.encode(text);
+        } catch {
+          if (this.ws === ws) this.terminate(true);
+          return;
+        }
+        // A replacement socket owns the unflushed controls and re-encodes
+        // them. Never publish an old socket's result on the new connection.
+        if (this.ws !== ws) return;
+        if (ws.readyState !== 1) { this.scheduleRecovery(); return; }
+        try {
+          ws.send(mqttPacket(0x30, [...strField(this.pubTopic), ...payload]));
+        } catch {
+          this.scheduleRecovery();
+          return;
+        }
+        if (this.ws !== ws) return;
+        this.pending.shift();
+      }
+    } finally {
+      if (this.sending === ws) this.sending = null;
     }
   }
+  // Group the latest pose/score for each driver and the AI pack into one
+  // publish per 50 ms. Critical commands never wait on this timer.
+  sendTelemetry(ids, data) {
+    if (!this.host || !this.subscribed || !ids.length || !TELEMETRY.has(data.kind)) return;
+    if (this.peers.size < 2) return this.sendTo(ids[0], data);
+    this.frame.set(data.kind + ':' + (data.slot ?? 0), {ids, d:data});
+    if (this.frameTimer === null) this.frameTimer = setTimeout(() => this.flushFrame(), 50);
+  }
+  flushFrame() {
+    clearTimeout(this.frameTimer);
+    this.frameTimer = null;
+    if (!this.frame.size) return;
+    const items = [...this.frame.values()];
+    this.frame.clear();
+    this.sendTo('*', {kind:'frame', items});
+  }
   sendTo(targetSid, data) {
-    if (!this.open || this.closed) return false;
-    if (this.ws?.readyState !== 1) {
-      if (data && !EPHEMERAL.has(data.kind) && this.pending.length < 24) {
-        this.pending.push({targetSid, data});
+    if (this.closed) return false;
+    const ephemeral = EPHEMERAL.has(data?.kind);
+    if (ephemeral && (!this.subscribed || this.pending.length >= 8)) return true;
+    if (this.pending.length >= 64) return false;
+    const packet={f:this.sid, t:targetSid || '*', d:data};
+    if (targetSid && targetSid!=='*' && (CONTROL.has(data.kind) || data.kind==='ping' || data.kind==='pong')) {
+      const stream=this.stream(targetSid);
+      packet.ack=stream.received;
+      if (CONTROL.has(data.kind)) {
+        if (stream.pending.length>=32) return false;
+        packet.n=++stream.sent;
+        stream.pending.push({n:packet.n,d:data});
+      } else if (data.kind==='ping' && stream.pending.length) {
+        // Heartbeats already run every 700 ms, so no extra timers or traffic
+        // are needed when both peers have the same state.
+        packet.retry=stream.pending.slice(0,8);
       }
-      return true;
     }
-    const text = JSON.stringify({f: this.sid, t: targetSid || '*', d: data});
-    this.ws.send(mqttPacket(0x30, [...strField(this.pubTopic), ...enc.encode(text)]));
+    const text = JSON.stringify(packet);
+    this.pending.push({text, ephemeral});
+    this.flushPending();
     return true;
   }
   send(data) {
-    if (!this.open || this.closed) {
-      throw new Error('relay channel unavailable');
-    }
-    this.sendTo(this.peerSid || '*', data);
+    if (!this.open || this.closed) throw new Error('relay channel unavailable');
+    if (!this.sendTo(this.peerSid || '*', data)) throw new Error('relay queue full');
   }
   clearTimers() {
     clearTimeout(this.connectTimer);
@@ -288,13 +409,10 @@ export class MqttRelayConn {
     this.closed = true;
     this.open = false;
     this.pending = [];
-    this.clearTimers();
-    if (this.ws) {
-      try { this.ws.onopen = this.ws.onmessage = this.ws.onerror = this.ws.onclose = null; this.ws.close(); } catch {}
-      this.ws = null;
-    }
+    this.resetSocket();
     const activePeers = [...this.peers.values()];
     this.peers.clear();
+    this.controls.clear();
     for (const p of activePeers) {
       if (!p.open) continue;
       p.open = false;
@@ -305,7 +423,7 @@ export class MqttRelayConn {
   }
   close() {
     if (this.closed) return;
-    if (this.ws?.readyState === 1) {
+    if (this.subscribed && this.ws?.readyState === 1) {
       try { this.ws.send(new Uint8Array([0xE0, 0x00])); } catch {}
     }
     this.terminate(false);

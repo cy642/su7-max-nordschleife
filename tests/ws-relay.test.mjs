@@ -1,83 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {MqttRelayConn} from '../src/ws-relay.mjs';
-
-function makeMockMqttBroker() {
-  const subs = new Map(); // topic -> Set<MockWS>
-  const sockets = new Set();
-
-  function encodeVar(n) {
-    const out = [];
-    do {
-      let b = n % 128;
-      n = Math.floor(n / 128);
-      if (n > 0) b |= 128;
-      out.push(b);
-    } while (n > 0);
-    return out;
-  }
-  function pkt(type, body) {
-    return new Uint8Array([type, ...encodeVar(body.length), ...body]).buffer;
-  }
-
-  class MockWS {
-    constructor(url) {
-      this.url = url;
-      this.readyState = 0;
-      this.topics = new Set();
-      sockets.add(this);
-      queueMicrotask(() => {
-        if (this.readyState !== 0) return;
-        this.readyState = 1;
-        this.onopen?.();
-      });
-    }
-    send(bytes) {
-      if (this.readyState !== 1) throw new Error('ws not open');
-      const u = new Uint8Array(bytes);
-      const kind = u[0] >> 4;
-      let off = 1, mult = 1, rem = 0, b;
-      do { b = u[off++]; rem += (b & 127) * mult; mult *= 128; } while (b & 128);
-      const payload = u.subarray(off, off + rem);
-      if (kind === 1) { // CONNECT -> CONNACK
-        queueMicrotask(() => { if (this.readyState === 1) this.onmessage?.({data: pkt(0x20, [0, 0])}); });
-      } else if (kind === 8) { // SUBSCRIBE -> SUBACK
-        const tlen = (payload[2] << 8) | payload[3];
-        const topic = new TextDecoder().decode(payload.subarray(4, 4 + tlen));
-        this.topics.add(topic);
-        if (!subs.has(topic)) subs.set(topic, new Set());
-        subs.get(topic).add(this);
-        queueMicrotask(() => {
-          if (this.readyState === 1) this.onmessage?.({data: pkt(0x90, [payload[0], payload[1], 0])});
-        });
-      } else if (kind === 3) { // PUBLISH -> route to topic subscribers
-        const tlen = (payload[0] << 8) | payload[1];
-        const topic = new TextDecoder().decode(payload.subarray(2, 2 + tlen));
-        const rawCopy = u.slice().buffer;
-        for (const peer of subs.get(topic) || []) {
-          queueMicrotask(() => {
-            if (peer.readyState === 1) peer.onmessage?.({data: rawCopy});
-          });
-        }
-      } else if (kind === 12) { // PINGREQ -> PINGRESP
-        queueMicrotask(() => { if (this.readyState === 1) this.onmessage?.({data: pkt(0xD0, [])}); });
-      }
-    }
-    drop() {
-      if (this.readyState === 3) return;
-      this.readyState = 3;
-      for (const t of this.topics) subs.get(t)?.delete(this);
-      sockets.delete(this);
-      this.onclose?.();
-    }
-    close() {
-      this.readyState = 3;
-      for (const t of this.topics) subs.get(t)?.delete(this);
-      sockets.delete(this);
-    }
-  }
-  return {MockWS, sockets};
-}
+import {makeMockMqttBroker} from './helpers/mock-mqtt.mjs';
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
@@ -146,4 +70,243 @@ test('MqttRelayConn recovers transparently from transient WebSocket drop and flu
   assert.ok(guest.open && guest.ws?.readyState === 1);
   assert.ok(hostReceived.some(m => m.kind === 'finish' && m.time === 58.42), 'queued finish packet delivered after reconnect');
   assert.ok(!hostReceived.some(m => m.kind === 'pose'), 'ephemeral pose not backlogged during reconnect');
+});
+
+const settled = () => new Promise(resolve => setImmediate(resolve));
+
+test('a guest hops once and reaches a host on the second broker using its virtual connection', async t => {
+  const A = makeMockMqttBroker(), B = makeMockMqttBroker();
+  const urls = [];
+  const brokers = ['wss://a.test/mqtt', 'wss://b.test/mqtt'];
+  class Socket {
+    constructor(url) {
+      urls.push(url);
+      return url === brokers[0] ? new A.MockWS(url) : new B.MockWS(url);
+    }
+  }
+  const guest = new MqttRelayConn({host:false, code:'MOVE789A', brokers, WebSocketImpl:Socket});
+  const host = new MqttRelayConn({host:true, code:'MOVE789A', brokers:[brokers[1]], WebSocketImpl:B.MockWS});
+  t.after(() => {host.close(); guest.close();});
+  const messages = [];
+  guest.on('data', packet => messages.push(packet));
+  host.on('connection', conn => conn.send({kind:'offer',slot:1}));
+  await settled();
+  guest.send({kind:'relay-join'});
+  await settled();
+  assert.deepEqual(messages, []);
+  const stale = guest.ws;
+  const staleError = stale.onerror, staleClose = stale.onclose, staleMessage = stale.onmessage;
+  guest.hopBroker();
+  guest.hopBroker(); // a second request during the handshake must not cancel the switch
+  await settled();
+  staleError();
+  staleClose();
+  staleMessage({data: new Uint8Array([0x20,2,0,1]).buffer});
+  assert.deepEqual(urls, brokers);
+  assert.equal(A.sockets.size,0);
+  guest.send({kind:'relay-join'});
+  await settled();
+  assert.deepEqual(messages, [{kind:'offer',slot:1}]);
+  guest.hopBroker(); // a late timer after an offer must not detach the player
+  assert.deepEqual(urls, brokers);
+});
+
+test('a recovery queues virtual-peer control messages until MQTT subscription is confirmed', async t => {
+  const {MockWS} = makeMockMqttBroker();
+  let resume;
+  class PausedSubscribe extends MockWS {
+    send(bytes) {
+      if ((bytes[0] >> 4) === 8 && this.pause) {
+        resume = () => super.send(bytes);
+        return;
+      }
+      super.send(bytes);
+    }
+  }
+  const opts = {code:'QUEUE234',brokers:['wss://a.test/mqtt'],retryDelayMs:1};
+  const host = new MqttRelayConn({...opts,host:true,WebSocketImpl:PausedSubscribe});
+  const guest = new MqttRelayConn({...opts,host:false,WebSocketImpl:MockWS});
+  t.after(() => { host.close(); guest.close(); });
+  let connection;
+  const inbox = [];
+  host.on('connection', conn => {connection=conn;});
+  guest.on('data',packet => inbox.push(packet));
+  await settled();
+  guest.send({kind:'relay-join'});
+  await settled();
+  assert.ok(connection.open);
+  PausedSubscribe.prototype.pause = true;
+  host.ws.drop();
+  connection.send({kind:'load'});
+  await wait(25);
+  assert.ok(resume);
+  assert.equal(host.ws.readyState,1);
+  connection.send({kind:'pose'});
+  connection.send({kind:'go'});
+  await settled();
+  assert.deepEqual(inbox,[]);
+  resume();
+  await settled();
+  assert.deepEqual(inbox,[{kind:'load'},{kind:'go'}]);
+  assert.ok(connection.open);
+});
+
+test('a declined MQTT subscription skips that broker instead of reporting a ready room', async t => {
+  const {MockWS} = makeMockMqttBroker();
+  const brokers = ['wss://a.test/mqtt','wss://b.test/mqtt'];
+  class Refused extends MockWS {
+    send(bytes) {
+      if (this.url === brokers[0] && bytes[0] === 0x82) {
+        queueMicrotask(() => this.onmessage?.({data:new Uint8Array([0x90,3,0,1,0x80]).buffer}));
+        return;
+      }
+      super.send(bytes);
+    }
+  }
+  const conn = new MqttRelayConn({host:true,code:'FAIL2345',brokers,WebSocketImpl:Refused});
+  t.after(()=>conn.close());
+  let count = 0;
+  conn.on('open',()=>count++);
+  await settled();
+  assert.equal(count,1);
+  assert.equal(conn.currentUrl,brokers[1]);
+});
+
+// Use a tagged payload so a missing encode/decode cannot pass by accident.
+const tagged = {
+  async encode(text) {return new TextEncoder().encode('tag:' + text);},
+  async decode(payload) {
+    const raw = new TextDecoder().decode(payload);
+    if (!raw.startsWith('tag:')) throw new Error('invalid frame');
+    return raw.slice(4);
+  }
+};
+
+function pairWithCodec(t, hostCodec, guestCodec) {
+  const {MockWS} = makeMockMqttBroker();
+  const opts = {code:'OPAQUE12', brokers:['wss://a.test/mqtt'], WebSocketImpl:MockWS, retryDelayMs:1};
+  const host = new MqttRelayConn({...opts,host:true,codec:hostCodec});
+  const guest = new MqttRelayConn({...opts,host:false,codec:guestCodec});
+  const hostMessages = [], guestMessages = [];
+  host.on('connection', conn => {
+    conn.on('data', msg => hostMessages.push(msg.kind));
+    conn.send({kind:'offer'});
+  });
+  guest.on('data', msg => guestMessages.push(msg.kind));
+  t.after(() => {host.close();guest.close();});
+  return {host,guest,hostMessages,guestMessages};
+}
+
+test('the optional codec orders virtual relay traffic and skips rejected frames', async t => {
+  const order = [];
+  let unblock;
+  const hostCodec = {...tagged, async decode(payload) {
+    const text = await tagged.decode(payload);
+    const {d} = JSON.parse(text);
+    order.push(d.kind);
+    if (d.kind === 'relay-join') await new Promise(resolve => {unblock=resolve;});
+    if (d.kind === 'invalid') throw new Error('bad message');
+    return text;
+  }};
+  const {guest,hostMessages,guestMessages} = pairWithCodec(t,hostCodec,tagged);
+  await settled();
+  guest.send({kind:'relay-join'});
+  guest.send({kind:'invalid'});
+  guest.send({kind:'ready'});
+  await settled();
+  assert.deepEqual(order,['relay-join']);
+  assert.deepEqual(hostMessages,[]);
+  unblock();
+  await settled();
+  assert.deepEqual(order,['relay-join','invalid','ready']);
+  assert.deepEqual(hostMessages,['relay-join','ready']);
+  assert.deepEqual(guestMessages,['offer']);
+});
+
+test('an interrupted async encode retries controls once and drops old poses', async t => {
+  let unblock,blocked = false;
+  const guestCodec = {...tagged, async encode(text) {
+    if (!blocked && JSON.parse(text).d.kind === 'finish') {
+      blocked=true;
+      await new Promise(resolve => {unblock=resolve;});
+    }
+    return tagged.encode(text);
+  }};
+  const {guest,hostMessages} = pairWithCodec(t,tagged,guestCodec);
+  await settled();
+  guest.send({kind:'relay-join'});
+  await settled();
+  guest.send({kind:'finish'});
+  guest.send({kind:'pose'});
+  guest.ws.drop();
+  guest.send({kind:'ready'});
+  await wait(25);
+  assert.deepEqual(hostMessages,['relay-join','finish','ready']);
+  unblock();
+  await settled();
+  assert.deepEqual(hostMessages,['relay-join','finish','ready']);
+});
+
+test('decodes from a replaced socket cannot affect the recovered session', async t => {
+  let unblock;
+  const guestCodec = {...tagged, async decode(bytes) {
+    const text=await tagged.decode(bytes);
+    if (JSON.parse(text).d.kind==='old') await new Promise(resolve => {unblock=resolve;});
+    return text;
+  }};
+  const {host,guest,guestMessages} = pairWithCodec(t,tagged,guestCodec);
+  await settled();
+  guest.send({kind:'relay-join'});
+  await settled();
+  const peer=host.peers.get(guest.sid);
+  peer.send({kind:'old'});
+  await settled();
+  guest.ws.drop();
+  await wait(25);
+  peer.send({kind:'new'});
+  await settled();
+  unblock();
+  await settled();
+  assert.deepEqual(guestMessages,['offer','new']);
+});
+
+test('a codec does not starve a second driver in a same-frame host broadcast', async t => {
+  const {host,guest,guestMessages} = pairWithCodec(t,tagged,tagged);
+  const second = new MqttRelayConn({host:false,code:host.code,brokers:host.brokers,
+    WebSocketImpl:host.WebSocketImpl,codec:tagged});
+  t.after(()=>second.close());
+  const received = [];
+  second.on('data',p=>received.push(p.kind));
+  await settled();
+  for (const driver of [guest,second]) driver.send({kind:'relay-join'});
+  await settled();
+  for (const peer of host.peers.values()) if (!peer.bufferSize) peer.send({kind:'pose'});
+  await settled();
+  assert.deepEqual(guestMessages,['offer','pose']);
+  assert.deepEqual(received,['offer','pose']);
+});
+
+test('heartbeats restore a missing roster before later controls, without duplicate delivery', async t=>{
+  const {host,guest,guestMessages}=pairWithCodec(t,tagged,tagged);
+  await settled();
+  guest.send({kind:'relay-join'});
+  await settled();
+  const link=host.peers.get(guest.sid);
+  const send=host.ws.send.bind(host.ws);
+  let drop=true;
+  host.ws.send=data=>{
+    if(drop && data[0]===0x30){drop=false;return;}
+    send(data);
+  };
+  link.send({kind:'roster'});
+  link.send({kind:'ready'});
+  await settled();
+  assert.deepEqual(guestMessages,['offer']);
+  link.send({kind:'ping'});
+  link.send({kind:'ping'});
+  await settled();
+  assert.deepEqual(guestMessages,['offer','roster','ready','ping','ping']);
+  guest.send({kind:'pong'});
+  await settled();
+  assert.equal(host.controls.get(guest.sid).pending.length,0);
 });

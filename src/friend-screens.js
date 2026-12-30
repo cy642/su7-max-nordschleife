@@ -6,9 +6,9 @@ import {DUEL_EMOTES,parseRoom} from './friend-room.mjs';
 import {decodeChallenge,escapeHtml,readDriverName} from './ghost-challenge.mjs';
 
 const $=id=>document.getElementById(id);
-const inviteRoot='https://cy642.github.io/su7-max-nordschleife/?v=3.5#room=';
+const inviteRoot='https://cy642.github.io/su7-max-nordschleife/?v=3.5.1#room=';
 const rules='<p class="duelRules">支持 2–4 人同房竞速与 AI 补位混战；同款原厂车互不碰撞，支持尾流互吸、头顶昵称、赛中快捷气泡（1–6）与 3D 鸣笛（H）。</p>';
-const privacy='<p class="duelNote">优先 P2P 直连，受限网络自动切换加密中继并支持闪断自愈。直连时同房玩家可能看到公网 IP，请只与信任的朋友分享房间码。</p>';
+const privacy='<p class="duelNote">请使用游戏昵称，只与信任的好友分享房间码。直连可能向玩家显示公网 IP，公共中继转发加密的比赛数据。</p>';
 const back='返回车库';
 const AI_LABELS={
   '':'仅好友对决（无 AI）',
@@ -62,7 +62,7 @@ function statusStrip(room){
     ?'<button type="button" class="duelInviteMini" id="lobbyCopyCode" title="复制邀请链接继续拉好友入房">房间 '+room.code+'（'+room.playerCount()+'/'+room.capacity()+'）复制</button>'
     :'<span class="duelCap">'+room.playerCount()+'/'+room.capacity()+' 人'+(room.aiCount()?' + '+room.aiCount()+' AI':'')+'</span>';
   const totalPlayed=room.wins.mine+room.wins.theirs+room.wins.draws;
-  const scoreLabel=room.isPartyMode()
+  const scoreLabel=(room.lastResult?.party??room.isPartyMode())
     ?'本房夺冠 <b>'+room.wins.mine+'</b> / '+totalPlayed+' 局'
     :'本房战绩 <b>'+room.wins.mine+' : '+room.wins.theirs+'</b>'+(room.wins.draws?'（平 '+room.wins.draws+'）':'');
   const score=totalPlayed>0?'<span class="duelScore">'+scoreLabel+'</span>':'';
@@ -96,7 +96,7 @@ export function friendScreens({dialog,exit,connect,openChallenge,getNick=()=>'',
       return out;
     };
 
-    dialog('好友联机与幽灵战书',
+    dialog('好友联机与幽灵战书 · 3.5.1',
       '<div class="nickBar"><label for="nickInput">车手署名</label><input id="nickInput" type="text" maxlength="10" autocomplete="off" spellcheck="false" placeholder="输入你的车手昵称（选填）" value="'+escapeHtml(getNick())+'"></div>'+
       '<div class="duelTabs tabs3"><button id="hostTab">创建房间</button><button id="joinTab">加入房间</button><button id="chalTab">幽灵战书</button></div>'+
       '<div id="hostConfig">'+course(buildSetup())+
@@ -114,6 +114,7 @@ export function friendScreens({dialog,exit,connect,openChallenge,getNick=()=>'',
       '<div id="chalConfig" hidden><label for="chalInput">粘贴幽灵战书链接或战书口令</label>'+
         '<textarea id="chalInput" rows="3" maxlength="4600" spellcheck="false" placeholder="粘贴好友发来的 #challenge=... 战书消息或链接，同车同调校离线迎战"></textarea>'+
         '<div id="chalHint" role="status">提示：在「个人计时 / 漂移大师 / 弯道练习」完赛结算页可一键生成你的幽灵战书。</div></div>'+
+      '<label id="relayChoice"><input type="checkbox" id="relayOnly">仅用中继 <small>跨网不稳定时勾选，双方需更新至 3.5.1</small></label>'+
       rules+privacy,
       [['创建房间',()=>connect(true,'',buildSetup())],[back,exit]]);
 
@@ -151,7 +152,7 @@ export function friendScreens({dialog,exit,connect,openChallenge,getNick=()=>'',
         $('roomHint').textContent='房间码应为 8 位字母或数字，请检查后重试。';
         input.focus();return;
       }
-      connect(false,code);
+      connect(false,code,null,$('relayOnly').checked);
     }
 
     const chalInput=$('chalInput');
@@ -172,6 +173,7 @@ export function friendScreens({dialog,exit,connect,openChallenge,getNick=()=>'',
       $('hostConfig').hidden=tab!=='host';
       $('joinConfig').hidden=tab!=='join';
       $('chalConfig').hidden=tab!=='chal';
+      $('relayChoice').hidden=tab==='chal';
       if(tab==='join'){
         $('primary').textContent='加入房间';
         $('primary').onclick=submitJoin;
@@ -180,7 +182,7 @@ export function friendScreens({dialog,exit,connect,openChallenge,getNick=()=>'',
         $('primary').onclick=submitChallenge;
       }else{
         $('primary').textContent='创建房间';
-        $('primary').onclick=()=>{syncNick();connect(true,'',buildSetup());};
+        $('primary').onclick=()=>{syncNick();connect(true,'',buildSetup(),$('relayOnly').checked);};
       }
     }
     $('hostTab').onclick=()=>switchTab('host');
@@ -203,7 +205,7 @@ export function friendScreens({dialog,exit,connect,openChallenge,getNick=()=>'',
     dialog('等待好友加入','<div class="roomTicket"><small>房间码　/　1 / '+room.capacity()+' 人等待中</small>'+
       '<strong id="roomCode">'+room.code+'</strong>'+
       '<div class="inviteActions"><button id="copyCode">复制房间码</button><button id="copyInvite">复制邀请链接</button></div>'+
-      '<div id="copyHint" role="status">好友打开「好友赛 → 加入房间」，输入上面的房间码。首位好友加入后即可进大厅准备。</div></div>'+
+      '<div id="copyHint" role="status">请保持游戏在前台。好友打开 3.5.1，点「加入房间」输入房间码。</div></div>'+
       course(room.setup)+privacy,[['取消房间',exit]]);
     $('copyCode').onclick=()=>copyText(room.code,$('copyHint'),'房间码');
     $('copyInvite').onclick=()=>copyText(inviteRoot+room.code,$('copyHint'),'邀请链接');
@@ -226,9 +228,9 @@ export function friendScreens({dialog,exit,connect,openChallenge,getNick=()=>'',
   }
 
   function connected(room,rematch=false){
-    const party=room.isPartyMode();
+    const party=room.lastResult?.party??room.isPartyMode();
     let result='',title=room.playerCount()>2?'派对大厅（'+room.playerCount()+'/'+room.capacity()+' 人）':'好友已入场';
-    const isDrift=room.setup?.rule==='drift';
+    const isDrift=room.lastResult?.drift??(room.setup?.rule==='drift');
     if(rematch){
       const out=room.outcome();
       if(party){
@@ -237,8 +239,10 @@ export function friendScreens({dialog,exit,connect,openChallenge,getNick=()=>'',
         title=out==='win'?'🏆 全场第 1 · 夺得头名！':out==='draw'?'并列头名！':'完赛 · 全场第 '+place+' 名';
         result=renderPartyResult(room,isDrift);
       }else{
-        const {localFinish:me,otherFinish:them,localDrift:myD,otherDrift:thD}=room;
-        const peerName=escapeHtml(room.roster().find(r=>!r.me)?.name||'好友');
+        const board=room.finalStandings();
+        const {finish:me,drift:myD}=board.find(row=>row.me);
+        const {finish:them,drift:thD,shortName}=board.find(row=>!row.me);
+        const peerName=escapeHtml(shortName||'好友');
         title=out==='draw'?'并列打平':out==='win'?(isDrift?'漂移制霸 · 你赢了':'你赢了'):(isDrift?peerName+' 赢得漂移对决':peerName+' 获胜');
         const stamp=t=>t==null?'未完赛':timeString(t);
         if(isDrift){
@@ -270,9 +274,9 @@ export function friendScreens({dialog,exit,connect,openChallenge,getNick=()=>'',
       '<div class="duelPair'+(roster.length>2?' party':'')+'">'+pairCards+'</div>'+
       emoteBar(room)+
       '<p>'+(rematch?'房主可直接换图/换车/调 AI，下一局自动轮换发车位。':room.host?'全员准备后立即同步发车；未满员时好友仍可凭房间码继续加入。':'房主修改赛道、人数或 AI 补位将实时同步，全员准备后发车。')+'</p>',
-      [[room.mine?'等待全员准备…':action,()=>room.ready()],['离开房间',exit]]);
+      [[room.awaitingRoster?'正在同步名单…':room.mine?'等待全员准备…':action,()=>room.ready()],['离开房间',exit]]);
 
-    $('primary').disabled=room.mine;
+    $('primary').disabled=room.awaitingRoster||room.mine;
     if($('lobbyCopyCode')){
       $('lobbyCopyCode').onclick=()=>copyText(inviteRoot+room.code,$('lobbyCopyHint'),'房间邀请链接');
     }

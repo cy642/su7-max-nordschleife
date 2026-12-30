@@ -635,6 +635,24 @@ test('host lobby setup updates sync to guest and reset ready states', t => {
   assert.equal(guest.updateSetup(setup), false);
 });
 
+test('readiness sent before a setup change cannot start the new race', t => {
+  const {host,guest,advance} = pair(t);
+  guest.ready(); // Still in flight when the host switches weather.
+  const next = {...setup, weather:'clear'};
+  assert.equal(host.updateSetup(next), true);
+  advance(100);
+  assert.deepEqual(guest.setup, next);
+  assert.equal(guest.mine, false);
+  host.ready();
+  advance(200);
+  assert.equal(host.phase, 'lobby');
+  assert.equal(host.theirs, false);
+  guest.ready();
+  advance(200);
+  assert.equal(host.phase, 'racing');
+  assert.equal(guest.phase, 'racing');
+});
+
 test('paint sync, allowlisted emotes, and horn cooldown work end-to-end', t => {
   let now = 1000;
   const hostEvents = [], guestEvents = [];
@@ -709,6 +727,37 @@ test('drift duel resolves winner by drift score and updates room scoreboard', t 
   assert.equal(host.outcome(), 'lose');
   assert.deepEqual(guest.wins, {mine:1, theirs:0, draws:0});
   assert.deepEqual(host.wins, {mine:0, theirs:1, draws:0});
+});
+
+test('the next race settings cannot reverse the previous drift winner', t => {
+  const {host,guest,start,drive,advance} = pair(t, {...setup, rule:'drift'});
+  start();
+  drive(60);
+  host.finish(60, 50);
+  drive(1);
+  guest.finish(61, 200);
+  advance(100);
+  assert.equal(host.phase, 'result');
+  assert.equal(guest.phase, 'result');
+  assert.equal(host.outcome(), 'lose');
+  assert.equal(guest.outcome(), 'win');
+  assert.equal(host.updateSetup(setup), true);
+  advance(100);
+  for (const room of [host,guest]) {
+    assert.deepEqual(room.setup, setup);
+    assert.equal(room.outcome(), room.host ? 'lose' : 'win');
+    assert.equal(room.finalStandings()[0].slot, guest.slot);
+  }
+  // The next sprint really does use finish times instead of drift points.
+  start();
+  drive(60);
+  host.finish(60);
+  drive(1);
+  guest.finish(61);
+  advance(100);
+  assert.equal(host.outcome(), 'win');
+  assert.equal(guest.outcome(), 'lose');
+  assert.deepEqual(host.wins, {mine:1, theirs:1, draws:0});
 });
 
 test('4-player party room syncs roster, per-guest clock offsets, pose forwarding, AI pack, and mid-race leave survival', t => {
@@ -832,8 +881,18 @@ test('4-player party room syncs roster, per-guest clock offsets, pose forwarding
   assert.equal(guests[1].phase, 'racing');
   assert.equal(host.playerCount(), 3);
 
+  // Keep ticking beyond the 30 s finish window. A single jump hides premature settlement.
+  for (let elapsed=0; elapsed<55000; elapsed+=700) {
+    advance(700);
+    for (const room of [host,guests[0],guests[1]]) room.tick();
+  }
+  for (const room of [host,guests[0],guests[1]]) {
+    assert.equal(room.phase, 'racing');
+    assert.equal(room.deadline, 0);
+    assert.equal(room.aiCount(), 2, 'a departure must not spawn an extra AI mid-race');
+  }
+
   // Remaining 3 humans finish + AI #0 finishes -> full leaderboard settles cleanly
-  advance(55000);
   guests[0].finish(52.10);
   host.finish(53.40);
   host.syncAiPack([

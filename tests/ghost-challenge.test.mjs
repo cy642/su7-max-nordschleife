@@ -85,3 +85,40 @@ test('decodeChallenge safely rejects corrupted, truncated, or out-of-bounds payl
     assert.equal(decodeChallenge(bad), null);
   }
 });
+
+test('long challenge links replay through the advertised finish, including the old 945 s limit', () => {
+  for (const time of [945, 945.1, 960, 1440.03, 7200]) {
+    const recorder = createRecorder();
+    const ticks = Math.floor(time * 10);
+    for (let i = 0; i <= ticks; i++) {
+      recordGhost(recorder, i / 10, {s:20832 * i / ticks, lane:0, h:0});
+    }
+    const run = {route:'nord', vehicle:'max', mode:'full', eventType:'time', time, recorder};
+    const token = encodeChallenge(run);
+    assert.ok(token && token.length <= 4096);
+    const text = challengeShareText({...run, token, name:'玩家'}, String);
+    assert.match(text, /\?v=3\.5\.1#challenge=/);
+    const decoded = decodeChallenge(text);
+    assert.equal(decoded.time, time);
+    assert.ok(decoded.ghost.n <= 190);
+    assert.ok(Math.abs(ghostTimeAt(decoded.ghost, 20832) - time) < .001);
+    assert.ok(Math.abs(ghostPose(decoded.ghost, time / 2).s - 10416) < .02);
+    assert.equal(ghostPose(decoded.ghost, time + 2), null);
+    assert.equal(encodeChallenge({...run, time:7200.01}), null);
+  }
+});
+
+test('original 3.5 invitation links remain readable, including a long legacy stride', () => {
+  // Produced by the original encoder with a 13-frame budget.
+  const sprint = 'NRAQAAAXrc4M56We56eY6L2m5omL_CoAzAMNAAAAjNEBAAAAAAABAAACAAAAAAAAAAAAAAAAAAABAAACAAAAAACLCQAA';
+  const lap = 'NZAQAAAXrc4M56We56eY6L2m5omLruIFAMg9DQAAAPzMCgAAAAAAAAAAAAAAAAAAAAAAAQAAAgAAAAAAAAAAAAAAzQgAAA';
+  assert.equal(decodeChallenge('?v=3.5#challenge=' + sprint).ghost.dt, 4.6);
+  assert.equal(decodeChallenge('#challenge=' + lap).time, 945.1);
+});
+
+test('the encoder refuses to share unreadable traces', () => {
+  const run = {route:'nord', vehicle:'max', eventType:'time', time:42};
+  for (const s of [Infinity, NaN, 24000]) {
+    assert.equal(encodeChallenge({...run, recorder:{s:[0, s], lane:[0, 0], h:[0, 0]}}), null);
+  }
+});
