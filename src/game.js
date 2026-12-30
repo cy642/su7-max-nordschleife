@@ -226,7 +226,7 @@ function paintPower(button){
  button.style.setProperty('--charge',(100*(me.item?1-time/6:0)).toFixed(1)+'%');
  const warning=$('duelWarning');
  warning.hidden=!me.incoming||button.hidden;
- if(!warning.hidden)warning.textContent=(me.shield>=me.incoming?'护盾已就绪':waiting&&me.item==='shield'?'正在开启护盾':me.item==='shield'?'快开护盾！':'脉冲来袭')+' · '+Math.max(0,me.incoming-elapsed).toFixed(1)+'s';
+ if(!warning.hidden)warning.textContent=elapsed>=me.incoming?'脉冲判定中…':(me.shield>=me.incoming?'护盾已就绪':waiting&&me.item==='shield'?'正在开启护盾':me.item==='shield'?'快开护盾！':'脉冲来袭')+' · '+Math.max(0,me.incoming-elapsed).toFixed(1)+'s';
 }
 function useBoost(){
  if(isDuel()&&room?.play){

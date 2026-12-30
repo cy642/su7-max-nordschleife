@@ -893,7 +893,7 @@ export class FriendRoom {
     }
     if(this.phase!=='racing')return;
     if(m.kind==='duel-use'&&this.play&&!this.anyHumanFinished()){
-      usePower(this.play,1,m.token,this.seconds(),e=>this.publishPlay(e));return;
+      usePower(this.play,1,m.token,this.seconds(),e=>this.publishPlay(e),this.inputGrace(),m.pressed);return;
     }
     if(m.kind==='pose'&&entry.finish==null){
       const p=unpackPose(m.p,this.total),prev=entry.frames.at(-1);
@@ -1281,15 +1281,19 @@ export class FriendRoom {
     this.send('duel-event',{event});
     this.onEvent?.({type:'play',event});
   }
+  inputGrace(){
+    const ms=this.network().rtt??200;
+    return Math.min(1.2,ms/2000+Math.min(.25,ms/3000));
+  }
   activatePower(){
     if(!this.play||this.phase!=='racing'||this.seconds()<0||this.anyHumanFinished())return false;
     const t=this.seconds(),car=this.play.cars[this.host?0:1];
     if(!car.item||t<car.ready)return false;
-    if(this.host)return usePower(this.play,0,car.token,t,e=>this.publishPlay(e));
+    if(this.host)return usePower(this.play,0,car.token,t,e=>this.publishPlay(e),this.inputGrace());
     if(this.play.pending===car.token&&t<this.play.retryAt)return false;
     this.play.pending=car.token;this.play.retryAt=t+1.6;
-    this.fast?.send({kind:'duel-use',round:this.round,token:car.token},this.rtt);
-    return this.send('duel-use',{token:car.token});
+    this.fast?.send({kind:'duel-use',round:this.round,token:car.token,pressed:t},this.rtt);
+    return this.send('duel-use',{token:car.token,pressed:t});
   }
   updatePlay(player,t){
     if(!this.play||!this.host||this.phase!=='racing'||this.anyHumanFinished())return;

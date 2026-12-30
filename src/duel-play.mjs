@@ -15,7 +15,7 @@ const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
 export function newPlay(rule,round,total){
   if(!isArcade(rule))return null;
   const driver=()=>({next:0,token:0,item:rule==='bumper'?'dash':'',ready:0,
-    boost:0,shield:0,incoming:0,slow:0,kick:0,hits:0,uses:0});
+    boost:0,shield:0,shieldFrom:0,incoming:0,grace:0,slow:0,kick:0,hits:0,uses:0});
   return {rule,round,total,cars:[driver(),driver()],seq:0,contactAt:0,previous:null};
 }
 
@@ -24,6 +24,8 @@ export function prize(round,slot,index){
   if(index%3===2)return 'surge';
   return (round+slot+Math.floor(index/3)+index%3)%2?'pulse':'shield';
 }
+const blocks=car=>car.shieldFrom<=car.incoming&&car.shield>=car.incoming;
+
 export function applyEvent(play,e){
   if(!play||!e||e.seq!==play.seq+1||!slotOK(e.slot)||!Number.isFinite(e.t)||e.t<0)return false;
   const {type,slot,t}=e,me=play.cars[slot],other=play.cars[1-slot];
@@ -38,15 +40,25 @@ export function applyEvent(play,e){
     if(!me.item||e.power!==me.item||e.token!==me.token||t<me.ready)return false;
     if(me.item==='dash'){me.ready=t+6;me.boost=t+1.35;}
     if(me.item==='surge')me.boost=t+3.2;
-    if(me.item==='shield')me.shield=t+5;
-    if(me.item==='pulse')other.incoming=t+1.9;
+    if(me.item==='shield'){
+      if(!Number.isFinite(e.activated)||e.activated>t||e.activated<t-1.2)return false;
+      me.shieldFrom=e.activated;
+      me.shield=e.activated+5;
+    }
+    if(me.item==='pulse'){
+      if(!Number.isFinite(e.grace)||e.grace<0||e.grace>1.2)return false;
+      // Account for the trip to the defender, then allow the button press
+      // to reach the host. A press after the visible deadline never blocks.
+      other.incoming=t+1.9+e.grace;
+      other.grace=e.grace;
+    }
     me.uses++;me.token++;
     if(play.rule==='items')me.item='';
   }else if(type==='zap'&&play.rule==='items'){
-    if(!me.incoming||t<me.incoming)return false;
-    if(me.shield>0&&me.shield>=me.incoming)me.shield=0;
+    if(!me.incoming||t<me.incoming+me.grace||e.blocked!==blocks(me))return false;
+    if(e.blocked)me.shield=0;
     else{me.slow=t+1.8;other.hits++;}
-    me.incoming=0;
+    me.incoming=me.grace=0;
   }else if(type==='hit'&&play.rule==='bumper'){
     if(![1,-1].includes(e.side)||![0,1,2].includes(e.strength)||t<play.contactAt)return false;
     // slot is the attacker. Opposite short lateral impulses separate the cars.
@@ -66,10 +78,16 @@ function issue(play,fields,send){
   send(e);
   return true;
 }
-export function usePower(play,slot,token,t,send){
+export function usePower(play,slot,token,t,send,latency=0,pressed=t){
   if(!play||!slotOK(slot))return false;
   const car=play.cars[slot];
-  return issue(play,{type:'use',slot,t,token,power:car.item},send);
+  const fields={type:'use',slot,t,token,power:car.item};
+  if(car.item==='pulse')fields.grace=slot===0?clamp(latency,0,1.2):0;
+  if(car.item==='shield'){
+    const allowance=slot===1?Math.min(1.2,Math.max(car.grace,latency)):0;
+    fields.activated=Number.isFinite(pressed)?clamp(pressed,t-allowance,t):t;
+  }
+  return issue(play,fields,send);
 }
 
 // Sweep through the overlap box to catch fast approaches even between packets.
@@ -88,8 +106,8 @@ export function advancePlay(play,poses,t,send){
   if(play.rule==='items'){
     for(const slot of [0,1]){
       const car=play.cars[slot];
-      if(car.incoming&&car.incoming<=t){
-        issue(play,{type:'zap',slot,t,blocked:car.shield>=car.incoming},send);
+      if(car.incoming&&car.incoming+car.grace<=t){
+        issue(play,{type:'zap',slot,t,blocked:blocks(car)},send);
       }
       const marker=gateAt(car.next);
       if(marker<play.total&&poses[slot]?.s>=marker){

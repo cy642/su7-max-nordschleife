@@ -115,3 +115,20 @@ test('a late pose uses the actual historical lane, never an extrapolated hit',()
   room.updatePlay(car(65,2),3.4);
   assert.equal(room.play.seq,0);
 });
+
+test('a timely shield survives network delay but a late press cannot block',()=>{
+  for(const offset of [-.1,.1]){
+    const {a,send}=pair('items');
+    const poses=[car(100),car(100)];
+    advancePlay(a,poses,4,send);
+    usePower(a,0,1,4.2,send,.78);
+    const deadline=a.cars[1].incoming;
+    advancePlay(a,poses,deadline+.2,send);
+    assert.equal(a.cars[1].incoming,deadline);
+    usePower(a,1,1,deadline+.5,send,.78,deadline+offset);
+    advancePlay(a,poses,deadline+.8,send);
+    assert.equal(a.cars[0].hits,offset<0?0:1);
+    assert.equal(a.cars[1].slow>0,offset>0);
+    assert.equal(a.cars[1].incoming,0);
+  }
+});
