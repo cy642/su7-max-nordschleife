@@ -907,16 +907,23 @@ header,.garageFoot{left:var(--edge);right:var(--edge)}
 }
 @media(orientation:portrait){
  .touch-device .racing .telemetry{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 69px);right:var(--edge);left:var(--edge)}
- .touch-device .simStrip{position:absolute;right:92px;bottom:54px}
+ .touch-device .simStrip{position:absolute;right:0;bottom:173px}
  .touch-device .clusterCard{margin-bottom:46px;padding:3px 6px}
- .touch-device .dialWrap,.touch-device .dialSvg{width:86px;height:74px}
  .touch-device .speed{font-size:26px}
  .touch-device .hudActions{position:absolute;right:0;left:0;bottom:0;gap:3px;flex-wrap:nowrap;justify-content:center}
  .touch-device .hudActions .small{font-size:10.5px;padding:8px 5px}
  .touch-device .hudActions #secondaryTools.expanded{right:0}
- .touch-device .racing .mapbox{left:var(--edge);bottom:133px}
- .touch-device .draftBadge{position:absolute;right:92px;bottom:92px}
+ .touch-device .racing .mapbox{left:var(--edge);bottom:calc(max(14px,env(safe-area-inset-bottom)) + 115px);width:min(24vw,118px);padding:6px 7px}
+ .touch-device .mapFoot{justify-content:center;text-align:center}
+ .touch-device .mapFoot>div{min-width:0}
+ .touch-device .mapFoot strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
+ .touch-device .mapFoot .micro,.touch-device #weatherHud{display:none}
+ .touch-device #mini{height:min(12vw,56px)}
+ .touch-device .dialWrap,.touch-device .dialSvg{width:min(21vw,86px);height:min(18vw,74px)}
+ .touch-device .racing #boostControl{right:var(--edge)}
+ .touch-device .draftBadge{position:absolute;left:0;bottom:138px}
  .touch-device .racing .alert{bottom:31%;font-size:11px}
+ .touch-device .racing .hudTop{left:50%;transform:translateX(-50%);white-space:nowrap}
  .touch-device .skillFeed{top:202px}
  .startGantry{top:24%}
  .heroHeading .color{display:none}
@@ -953,12 +960,12 @@ header,.garageFoot{left:var(--edge);right:var(--edge)}
  .tools .quality{padding:3px 2px;font-size:10px}
  .tools #help{font-size:0}
  .tools #help:after{content:"帮助";font-size:11px}
+ .tools .small,.actions .small{flex-shrink:0}
  #leftWarning{right:82%}#rightWarning{left:82%}
  .touch-device .hudActions .small{padding-inline:8px}
 }
 @media(orientation:portrait) and (max-width:370px){
  .touch-device .hudActions .small{padding-inline:4px}
- .touch-device .simStrip{right:0;bottom:170px}
 }
 @media(orientation:landscape) and (max-height:710px){
  .raceTower{top:70px}
@@ -1007,7 +1014,7 @@ header,.garageFoot{left:var(--edge);right:var(--edge)}
 <div class="shade" id="shade"></div>
 
 <header>
-  <div class="brandBox"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><span class="brand">北环竞速</span><span class="verBadge">HYPER 3.5.4</span><span class="divider"></span><span class="micro appName">NORDRUN  /  TRACK CLUB</span></div>
+  <div class="brandBox"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><span class="brand">北环竞速</span><span class="verBadge">HYPER 3.5.5</span><span class="divider"></span><span class="micro appName">NORDRUN  /  TRACK CLUB</span></div>
   <div class="tools">
     <button id="driverPill" class="small driverPill" title="打开性能改装工坊与悬赏合约">🌱 Lv.1 <b>800 CR</b></button>
     <button id="careerBtn" class="small" title="查看车手档案与成就徽章">🏆 成就 0/12</button>

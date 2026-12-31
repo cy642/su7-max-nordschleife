@@ -190,7 +190,7 @@ final class UpdateController {
         ReleaseSource.Release apk = null;
         IOException apkError = null;
         try {
-            apk = ReleaseSource.check(app);
+            if (!BuildInfo.WEB_ONLY) apk = ReleaseSource.check(app);
         } catch (IOException e) {
             apkError = e;
         }
@@ -208,7 +208,8 @@ final class UpdateController {
         if (manual) {
             manualCheck = true;
             show(new AlertDialog.Builder(activity).setTitle("检查更新")
-                    .setMessage("正在查询新版安装包与线上资源…").setOnCancelListener(ignored -> cancel())
+                    .setMessage(BuildInfo.WEB_ONLY ? "正在查询线上资源…" : "正在查询新版安装包与线上资源…")
+                    .setOnCancelListener(ignored -> cancel())
                     .setNegativeButton("取消", (d, which) -> cancel()));
         }
         if (checking) return;
@@ -241,7 +242,8 @@ final class UpdateController {
                     String sha = currentWebSha();
                     String tail = sha.length() >= 7 ? "（资源 " + sha.substring(0, 7) + "）" : "";
                     show(new AlertDialog.Builder(activity).setTitle("已是最新版本")
-                            .setMessage("北环竞速 " + version + tail + "\n已开启 APK 与线上资源双通道在线更新。")
+                            .setMessage("北环竞速 " + version + tail + (BuildInfo.WEB_ONLY
+                                    ? "\n小窗测试版仅更新线上资源。" : "\n已开启 APK 与线上资源双通道在线更新。"))
                             .setNeutralButton("同步线上资源", (d, which) -> syncLatestWeb())
                             .setPositiveButton("完成", null));
                 }

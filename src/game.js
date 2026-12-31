@@ -838,7 +838,7 @@ bind('snapBtn',()=>{
  c.font='600 '+Math.round(barH*.24)+'px Consolas,"Microsoft YaHei",monospace';
  const meta=(modeBeforePhoto==='garage'?'PERFORMANCE SHOWROOM':routeInfo.name+' · '+Math.round(Math.abs(player.v)*3.6)+' KM/H · '+getWeather(weatherId).label);
  c.textAlign='right';
- c.fillText(meta+'  |  NORDRUN 3.5.4',w-padX,cy);
+ c.fillText(meta+'  |  NORDRUN 3.5.5',w-padX,cy);
  // Shutter flash + download
  const flash=document.createElement('div');flash.className='shutterFlash';app.append(flash);
  setTimeout(()=>flash.remove(),450);
@@ -1036,9 +1036,30 @@ function fitStage(){
 }
 new ResizeObserver(fitStage).observe($('garageInfo'));
 let overlayDrawn=false;
+// Keep the WebView at its real size so Android hit testing and the soft keyboard
+// agree with the picture. Convert back to unscaled dp before adjusting the page.
+if(window.NordrunNative&&window.visualViewport){
+ const viewport=document.querySelector('meta[name=viewport]'),vp=window.visualViewport;
+ const original=viewport.content;
+ let lastScale=1;
+ function fitWindow(){
+   const w=Math.round(vp.width*vp.scale),h=Math.round(vp.height*vp.scale);
+   if(!w||!h)return;
+   const wide=w>h;
+   const fit=Math.min(w/(wide?560:390),h/(wide?300:560));
+   const scale=clamp(Math.floor(fit*1000)/1000,.25,1);
+   if(scale===lastScale)return;
+   lastScale=scale;
+   viewport.content=scale===1?original:
+     'width=device-width,initial-scale='+scale+',minimum-scale='+scale+',maximum-scale='+scale+',viewport-fit=cover';
+ }
+ window.addEventListener('resize',fitWindow);
+ fitWindow();
+}
 function resize(){
  overlayDrawn=false;fitStage();
  if(!renderer)return;const w=app.clientWidth,h=app.clientHeight;
+ if(!w||!h)return;
  renderer.setPixelRatio(displayRatio());renderer.setSize(w,h,false);
  eye.aspect=w/h;eye.updateProjectionMatrix();camFresh=true;
 }

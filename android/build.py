@@ -4,6 +4,7 @@ import os
 import subprocess
 import tempfile
 import zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 VERSION_CODE = "15"
@@ -13,7 +14,11 @@ here = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser()
 parser.add_argument("output", type=Path)
 parser.add_argument("--debug", action="store_true", help="Sign with a local debug keystore instead of release key")
+parser.add_argument("--window-preview", action="store_true",
+                    help="Build a separate small-window test app alongside the installed game")
 args = parser.parse_args()
+if args.window_preview and not args.debug:
+    parser.error("--window-preview requires --debug")
 
 sdk = Path(os.environ["ANDROID_HOME"])
 jdk = Path(os.environ["JAVA_HOME"]) / "bin"
@@ -60,7 +65,25 @@ with tempfile.TemporaryDirectory() as tmp:
     dex.mkdir()
     resources, apk = temp / "res.zip", temp / "base.apk"
     run(tool(bt, "aapt2"), "compile", "--dir", here / "res", "-o", resources)
-    run(tool(bt, "aapt2"), "link", "--manifest", here / "AndroidManifest.xml", "-I", android,
+    manifest = here / "AndroidManifest.xml"
+    if args.window_preview:
+        # Keep the preview's data separate. It uses web updates only and has no APK installer.
+        xml = ET.parse(manifest)
+        root = xml.getroot()
+        attr = "{http://schemas.android.com/apk/res/android}"
+        app = root.find("application")
+        package = root.get("package")
+        root.set("package", package + ".window")
+        app.set(attr + "label", "北环竞速·小窗")
+        activity = app.find("activity")
+        activity.set(attr + "name", package + activity.get(attr + "name"))
+        app.remove(app.find("provider"))
+        for permission in root.findall("uses-permission"):
+            if permission.get(attr + "name") == "android.permission.REQUEST_INSTALL_PACKAGES":
+                root.remove(permission)
+        manifest = temp / "AndroidManifest.xml"
+        xml.write(manifest, encoding="utf-8", xml_declaration=True)
+    run(tool(bt, "aapt2"), "link", "--manifest", manifest, "-I", android,
         "--min-sdk-version", "28", "--target-sdk-version", "35", "--version-code", VERSION_CODE,
         "--version-name", VERSION_NAME, "-o", apk, resources)
     commit = ""
@@ -72,7 +95,8 @@ with tempfile.TemporaryDirectory() as tmp:
         commit = ""
     build_info = temp / "BuildInfo.java"
     build_info.write_text(
-        f'package io.github.cy642.nordrun;\nfinal class BuildInfo {{ static final String COMMIT = "{commit}"; }}\n',
+        f'package io.github.cy642.nordrun;\nfinal class BuildInfo {{ static final String COMMIT = "{commit}"; '
+        f'static final boolean WEB_ONLY = {str(args.window_preview).lower()}; }}\n',
         encoding="utf-8",
     )
     run(tool(jdk, "javac"), "-encoding", "UTF-8", "-source", "8", "-target", "8",

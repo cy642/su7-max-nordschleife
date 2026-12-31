@@ -313,7 +313,7 @@ export function compareChallenge(challenge, myTime, myDrift = 0) {
   return {won, draw: false, diffText: (won ? '快 ' : '慢 ') + (Math.abs(myCs - targetCs) / 100).toFixed(2) + ' s'};
 }
 
-export function challengeShareText(challenge, timeString, baseUrl = 'https://cy642.github.io/su7-max-nordschleife/?v=3.5.4') {
+export function challengeShareText(challenge, timeString, baseUrl = 'https://cy642.github.io/su7-max-nordschleife/?v=3.5.5') {
   const routeName = ROUTES[challenge.route]?.name || challenge.route;
   const carName = VEHICLES[challenge.vehicle]?.name || challenge.vehicle;
   const mark = challenge.eventType === 'drift'

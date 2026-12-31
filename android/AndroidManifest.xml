@@ -6,12 +6,12 @@
     <uses-permission android:name="android.permission.VIBRATE"/>
     <application android:label="北环竞速" android:icon="@drawable/icon" android:allowBackup="false"
         android:hardwareAccelerated="true" android:usesCleartextTraffic="false" android:enableOnBackInvokedCallback="false"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:resizeableActivity="true" android:theme="@android:style/Theme.Material.NoActionBar">
         <provider android:name=".UpdateFileProvider" android:authorities="io.github.cy642.nordrun.update"
             android:exported="false" android:grantUriPermissions="true"/>
         <activity android:name=".RaceActivity" android:exported="true"
-            android:screenOrientation="sensorLandscape" android:configChanges="keyboardHidden|orientation|screenSize"
-            android:resizeableActivity="false">
+            android:resizeableActivity="true"
+            android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

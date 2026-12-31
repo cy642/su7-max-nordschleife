@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.VibrationEffect;
@@ -46,11 +48,22 @@ public final class RaceActivity extends Activity {
         }
     }
 
-    private void immersive() {
-        getWindow().getDecorView().setSystemUiVisibility(
+    private void applyWindowMode(boolean windowed) {
+        // A fixed manifest orientation can make the launcher exclude us from freeform mode.
+        int orientation = windowed ? ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        if (getRequestedOrientation() != orientation) setRequestedOrientation(orientation);
+        View decor = getWindow().getDecorView();
+        decor.setSystemUiVisibility(windowed ? View.SYSTEM_UI_FLAG_VISIBLE :
             View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN |
             View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN |
             View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        decor.requestApplyInsets();
+    }
+
+    @Override public void onMultiWindowModeChanged(boolean windowed, Configuration configuration) {
+        super.onMultiWindowModeChanged(windowed, configuration);
+        applyWindowMode(windowed);
     }
 
     @Override public void onCreate(Bundle state) {
@@ -60,7 +73,7 @@ public final class RaceActivity extends Activity {
         WindowManager.LayoutParams layout = getWindow().getAttributes();
         layout.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER;
         getWindow().setAttributes(layout);
-        immersive();
+        applyWindowMode(isInMultiWindowMode());
         game = new WebView(this);
         game.setBackgroundColor(0xff102630);
         game.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -102,7 +115,7 @@ public final class RaceActivity extends Activity {
                 return true;
             }
         });
-        setContentView(game);
+        setContentView(new GameViewport(this, game));
         game.loadUrl(GAME);
     }
 
@@ -118,7 +131,7 @@ public final class RaceActivity extends Activity {
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (focused) immersive();
+        if (focused) applyWindowMode(isInMultiWindowMode());
     }
     @Override public void onBackPressed() {
         game.evaluateJavascript("window.nordBack && window.nordBack()", result -> {
@@ -128,10 +141,22 @@ public final class RaceActivity extends Activity {
     @Override protected void onPause() {
         updates.pause();
         game.evaluateJavascript("window.dispatchEvent(new Event('blur'))", null);
-        game.onPause(); super.onPause();
+        super.onPause();
+    }
+    // A visible freeform window can lose focus without leaving the screen.
+    // Keep the WebView alive for room traffic until the activity actually stops.
+    @Override protected void onStop() {
+        game.onPause();
+        super.onStop();
+    }
+    @Override protected void onStart() {
+        super.onStart();
+        game.onResume();
     }
     @Override protected void onResume() {
-        super.onResume(); game.onResume(); immersive(); updates.resume();
+        super.onResume();
+        applyWindowMode(isInMultiWindowMode());
+        updates.resume();
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
