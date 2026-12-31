@@ -3,13 +3,8 @@ name: Build Android Release
 on:
   push:
     tags:
-      - 'android-v*'
+      - 'android-window-v*'
   workflow_dispatch:
-    inputs:
-      version:
-        description: 'APK version name (e.g. 3.5.0)'
-        required: false
-        default: '3.5.0'
 
 permissions:
   contents: write
@@ -40,52 +35,46 @@ jobs:
           node --test
           npm run build
 
-      - name: Build APK
+      - name: Build window APK
         env:
-          NORDRUN_KEYSTORE_B64: ${{ secrets.NORDRUN_KEYSTORE_B64 }}
-          NORDRUN_KEY_PASSWORD: ${{ secrets.NORDRUN_KEY_PASSWORD }}
+          WINDOW_KEYSTORE: ${{ secrets.NORDRUN_WINDOW_KEYSTORE_B64 }}
+          NORDRUN_KEY_PASSWORD: ${{ secrets.NORDRUN_WINDOW_KEY_PASSWORD }}
+          NORDRUN_KEY_ALIAS: ${{ vars.NORDRUN_WINDOW_KEY_ALIAS || 'nordrun' }}
         run: |
-          VERSION="${GITHUB_REF_NAME#android-v}"
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            VERSION="${{ github.event.inputs.version }}"
+          VERSION=$(awk -F'"' '/^VERSION_NAME = / { print $2 }' android/build.py)
+          test -n "$VERSION"
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_NAME" != "android-window-v$VERSION" ]; then
+            echo 'Version mismatch between tag and APK' >&2
+            exit 1
           fi
-          echo "APK_VERSION=${VERSION}" >> "$GITHUB_ENV"
-          if [ -n "${NORDRUN_KEYSTORE_B64}" ] && [ -n "${NORDRUN_KEY_PASSWORD}" ]; then
-            echo "${NORDRUN_KEYSTORE_B64}" | base64 -d > /tmp/nordrun.keystore
-            NORDRUN_KEYSTORE=/tmp/nordrun.keystore python3 android/build.py "Nordrun-${VERSION}.apk"
+          echo "APK_VERSION=$VERSION" >> "$GITHUB_ENV"
+          if [ -n "$WINDOW_KEYSTORE" ] && [ -n "$NORDRUN_KEY_PASSWORD" ]; then
+            umask 077
+            export NORDRUN_KEYSTORE="$RUNNER_TEMP/window.keystore"
+            trap 'rm -f "$NORDRUN_KEYSTORE"' EXIT
+            printf %s "$WINDOW_KEYSTORE" | base64 -d > "$NORDRUN_KEYSTORE"
+            python3 android/build.py "Nordrun-$VERSION.apk"
             echo "SIGNED_RELEASE=true" >> "$GITHUB_ENV"
           else
-            python3 android/build.py --debug "Nordrun-${VERSION}.apk"
+            python3 android/build.py --debug "Nordrun-$VERSION-test.apk"
             echo "SIGNED_RELEASE=false" >> "$GITHUB_ENV"
           fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: nordrun-apk-${{ env.APK_VERSION }}
+          name: nordrun-window-${{ env.APK_VERSION }}
           path: Nordrun-*.apk
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/android-v')
+      - name: Publish only a matching signed build
+        if: github.event_name == 'push' && env.SIGNED_RELEASE == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          NOTES="北环竞速 HYPER 3.5 派对联机与幽灵战书大版本：
-          - **2–4 人派对房间 & AI 补位混战**：好友房从 1v1 扩展至最多 4 人同场竞技，支持房主一键开启「AI 补满 6 车（四档难度可选）」与实时切换赛道/车型/天气/极速或漂移玩法，内置车漆同步、头顶昵称铭牌、赛中快捷互动气泡与 3D 空间鸣笛。
-          - **异步「幽灵战书」分享（#challenge=）**：个人计时、漂移大师与弯道练习完赛后可一键生成免后端的压缩战书链接，好友点开或粘贴即可同车同调校公平迎战你的全息幽灵车，并生成反杀战书回敬。
-          - **跨网双通道自愈联机**：国内低延迟 STUN P2P 直连 + 加密 WSS 中继自动兜底，新增中继瞬断静默重连与单 Draw Call 实例化漂移白烟优化。
-          - **真实电驱空间声浪 & 五车战术 AI**：内置 13 路离线音效与五通道调音台（含隧道立体声回声、座舱隔音与多普勒超车声），以及具备晚刹/尾流/守线/弹射风格的同级 AI 对手。"
-          if [ "${SIGNED_RELEASE}" != "true" ]; then
-            NOTES="${NOTES}
-
-          > 提示：如手机上已安装旧版 APK，也可直接在游戏内点击右下角「检查更新 / 更新到 在线新版」一键在线热更新至 3.5。"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo 'Keeping existing release and uploaded APK'
+            exit 0
           fi
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" "Nordrun-${APK_VERSION}.apk" --clobber
-            gh release edit "${GITHUB_REF_NAME}" --latest --notes "${NOTES}"
-          else
-            gh release create "${GITHUB_REF_NAME}" "Nordrun-${APK_VERSION}.apk" \
-              --title "北环竞速 ${APK_VERSION} · HYPER 3.5 派对联机与幽灵战书" \
-              --notes "${NOTES}" \
-              --latest
-          fi
+          gh release create "$GITHUB_REF_NAME" "Nordrun-$APK_VERSION.apk" --verify-tag --latest \
+            --title "北环竞速 $APK_VERSION · 安卓小窗版" \
+            --notes "支持系统小窗与横屏全屏。已有小窗版可直接覆盖安装，旧横屏版与小窗版的存档相互独立。"

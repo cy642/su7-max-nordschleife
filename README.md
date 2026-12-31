@@ -2,13 +2,14 @@
 
 [打开游戏](https://cy642.github.io/su7-max-nordschleife/?v=3.5.5)
 
-[下载安卓横屏版 APK (v3.5.0)](https://github.com/cy642/su7-max-nordschleife/releases/download/android-v3.5.0/Nordrun-3.5.0.apk)
+**[下载安卓小窗版 APK (v3.5.5)](https://github.com/cy642/su7-max-nordschleife/releases/download/android-window-v3.5.5/Nordrun-3.5.5.apk)**　[更新说明](https://github.com/cy642/su7-max-nordschleife/releases/tag/android-window-v3.5.5)
 
 ## 3.5.5 安卓小窗适配
 
-在支持自由窗口的手机上，安装新版安卓外壳后，打开游戏，从最近任务中选择「小窗」或「分屏」。窗口可在横、竖布局之间切换，恢复全屏后仍为横屏。单人比赛失去焦点会暂停，回到游戏后点「继续驾驶」。好友赛仍继续计时。可用入口由手机系统决定。
+安装「北环竞速·小窗」后打开游戏，在手机的最近任务中选择「小窗」或「分屏」。支持拖动、缩放和横竖布局切换，恢复全屏后仍为横屏。单人比赛失去焦点会暂停，回到游戏后点「继续驾驶」。好友赛继续计时。小窗入口和可用尺寸由手机系统决定。
 
-上方公开的 3.5.0 APK 仍然锁定全屏。车库热更新能获取 3.5.5 的界面改进，系统小窗功能需要新安装包。独立测试包「北环竞速·小窗」可与原版共存，进度和设置各自保存，仅接收网页资源更新。
+- 已安装「北环竞速·小窗」的玩家可直接覆盖安装，保留小窗版的本地进度和设置。
+- 已安装旧横屏版的玩家请下载上方 APK。两个应用可共存，存档独立，无需卸载旧版。车库内的资源热更新不能修改旧安装包的窗口设置。
 
 ## 3.5.4 好友碰撞修复
 
@@ -24,7 +25,7 @@
 
 ## 3.5.2 双人好友赛
 
-双方更新到相同版本的网页资源。车库打开好友联机，房主选玩法，另一人输入房间码。两人准备即发车，赛后可直接换玩法。安卓安装包继续使用 3.5.0。
+双方更新到相同版本的网页资源。车库打开好友联机，房主选玩法，另一人输入房间码。两人准备即发车，赛后可直接换玩法。
 
 | 玩法 | 操作与规则 |
 | --- | --- |
@@ -78,7 +79,7 @@
 - **回溯**　按 `Backspace` 或点「回溯」，回到约 3 秒前。计时、对手、过门、淘汰、漂移、Boost、幽灵车和遥测都会一同回退。每场最多 3 次，机场测试和好友赛不提供回溯。
 - **复盘**　个人计时会把每一段与原最佳圈的相同路段比较。绿色表示更快，橙色表示更慢。
 
-公开安卓安装包保留 `v3.5.0`。已安装 3.5 的玩家可通过车库的「检查更新」下载线上资源，或直接打开上方网页。若旧版 APK 显示签名不匹配，请保留已有数据，先使用网页版。
+小窗版支持通过车库的「检查更新」下载线上资源。涉及安卓系统功能的升级，请从本页顶部下载安装包。
 
 在全新升级的 **HYPER 3.0 三维性能展厅与拟真驾控系统** 中，车辆置于精密刻度旋转展台、阵列柔光顶棚与体积光浮尘空间内，支持 **4 组电影机位预设** 与 **3 款影棚光效**；新增 **四维性能改装工坊（电驱/碳陶制动/半热熔胎/空力套件 Lv.0→Lv.3）**、**CR 积分与车手等级段位**、**3 项动态悬赏合约**、**F1 完美弹射起步**、**四轮实时胎温与刹车热衰**、**三挡电控模式（`T`）**、**3D 动态走线引导（`I`）**、**持久胎印与碰撞火花** 以及 **⏪ 3 秒时空回溯（`Backspace`）**。
 
@@ -160,11 +161,13 @@ node --test
 
 发布文件是根目录的 `index.html`。车模、环境和线路数据的来源见[素材署名](CREDITS.md)。
 
-构建安卓包需 JDK 17、Android SDK Platform 35 和 Build Tools 35.0.0。设置 `JAVA_HOME`、`ANDROID_HOME`、`NORDRUN_KEYSTORE` 和 `NORDRUN_KEY_PASSWORD`，使用别名为 `nordrun` 的签名密钥，在网页构建完成后执行 `python android/build.py Nordrun.apk`。
+### 构建与发布安卓小窗版
 
-**本地测试小窗**　执行 `python android/build.py Nordrun-window.apk --debug --window-preview` 构建独立测试包。用 `python tests/browser_window.py` 检查横竖缩放、触控位置、房间码和暂停恢复。在支持自由窗口的安卓设备上还应检查系统标题栏、输入法和全屏切换。
+默认构建「北环竞速·小窗」（`io.github.cy642.nordrun.window`）。使用 JDK 17、Android SDK Platform 35 和 Build Tools 35.0.0，设置 `JAVA_HOME` 和 `ANDROID_HOME`。
 
-**发布应用内更新**　为新版本提高 `android/build.py` 中的 `versionCode` 和三段式 `versionName`，用原发布密钥签名。在本仓库创建标签为 `android-vX.Y.Z` 的 GitHub 正式发行版，附上 `Nordrun-X.Y.Z.apk` 并设为 Latest。发布说明会显示在玩家的更新窗口。可先在草稿中上传完整 APK，再公开发行版。
+- **本地测试**　执行 `python android/build.py Nordrun-window.apk --debug`。用 `python tests/browser_window.py` 检查横竖缩放、触控位置、房间码和暂停恢复。在支持自由窗口的安卓设备上检查系统标题栏、输入法和全屏切换。
+- **发布**　提高 `android/build.py` 中的版本号和版本代码。使用小窗版原签名，设置 `NORDRUN_KEYSTORE`、`NORDRUN_KEY_ALIAS` 和 `NORDRUN_KEY_PASSWORD`，在网页构建完成后执行 `python android/build.py Nordrun-X.Y.Z.apk`。构建会核对签名证书。先在草稿中附上完整 APK，再以 `android-window-vX.Y.Z` 标签发布并设为 Latest，更新本页下载链接。
+- **兼容旧版**　`android-v` 标签属于旧横屏版。小窗包使用独立的标签前缀，以免旧客户端将它当作可覆盖的安装包。
 
 ### 复测好友赛和战书
 

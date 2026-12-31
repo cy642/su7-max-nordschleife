@@ -199,6 +199,7 @@ final class UpdateController {
             ReleaseSource.WebUpdate web = ReleaseSource.checkWeb(currentWebSha());
             return new CheckOutcome(null, web);
         } catch (IOException webError) {
+            if (BuildInfo.WEB_ONLY) throw webError;
             if (apkError != null) throw apkError;
             return new CheckOutcome(null, null);
         }
@@ -243,7 +244,7 @@ final class UpdateController {
                     String tail = sha.length() >= 7 ? "（资源 " + sha.substring(0, 7) + "）" : "";
                     show(new AlertDialog.Builder(activity).setTitle("已是最新版本")
                             .setMessage("北环竞速 " + version + tail + (BuildInfo.WEB_ONLY
-                                    ? "\n小窗测试版仅更新线上资源。" : "\n已开启 APK 与线上资源双通道在线更新。"))
+                                    ? "\n小窗版已开启游戏资源热更新。" : "\n已开启 APK 与线上资源双通道在线更新。"))
                             .setNeutralButton("同步线上资源", (d, which) -> syncLatestWeb())
                             .setPositiveButton("完成", null));
                 }

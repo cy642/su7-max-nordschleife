@@ -32,7 +32,7 @@ def run():
         browser = pw.chromium.launch(args=["--enable-unsafe-swiftshader"])
         page = browser.new_page(viewport={"width": 844, "height": 390}, is_mobile=True, has_touch=True)
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.add_init_script("window.NordrunNative={};window.nordrunUpdate={current:'3.5.0'}")
+        page.add_init_script("window.NordrunNative={};window.nordrunUpdate={current:'3.5.5'}")
         page.goto((Path(__file__).resolve().parents[1] / "index.html").as_uri() + "?qa=1")
         page.wait_for_function("!!window.__qa", timeout=60000)
         resize(page, 220, 350, garage)
