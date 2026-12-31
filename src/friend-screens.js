@@ -7,9 +7,9 @@ import {DUEL_EMOTES,parseRoom} from './friend-room.mjs';
 import {decodeChallenge,escapeHtml,readDriverName} from './ghost-challenge.mjs';
 
 const $=id=>document.getElementById(id);
-const inviteRoot='https://cy642.github.io/su7-max-nordschleife/?v=3.5.2#room=';
+const inviteRoot='https://cy642.github.io/su7-max-nordschleife/?v=3.5.3#room=';
 const rules='<p class="duelRules">极速和漂移支持 2–4 人。碰碰车和道具赛为双人专属。赛中按 H 鸣笛，1–6 发送快捷气泡。</p>';
-const privacy='<p class="duelNote">请使用游戏昵称，只与信任的好友分享房间码。直连可能向玩家显示公网 IP，公共中继转发加密的比赛数据。</p>';
+const privacy='<p class="duelNote">请使用游戏昵称，只与信任的好友分享房间码。直连可能向玩家显示公网 IP，广州和公共中继仅转发加密比赛数据，入房时自动测速。</p>';
 const back='返回车库';
 const AI_LABELS={
   '':'仅好友对决（无 AI）',
@@ -57,7 +57,7 @@ function emoteBar(room){
 
 function statusStrip(room){
   const net=room.network();
-  const link=(net.label==='中继'?'🟡 ':'🟢 ')+net.label;
+  const link=(net.label.endsWith('中继')?'🟡 ':'🟢 ')+net.label;
   const rtt=net.rtt!=null?' · '+net.rtt+' ms':'';
   const openSlots=room.capacity()-room.playerCount();
   const inviteChip=!room.closed&&openSlots>0
@@ -98,7 +98,7 @@ export function friendScreens({dialog,exit,connect,openChallenge,getNick=()=>'',
       return out;
     };
 
-    dialog('好友联机与幽灵战书 · 3.5.2',
+    dialog('好友联机与幽灵战书 · 3.5.3',
       '<div class="nickBar"><label for="nickInput">车手署名</label><input id="nickInput" type="text" maxlength="10" autocomplete="off" spellcheck="false" placeholder="输入你的车手昵称（选填）" value="'+escapeHtml(getNick())+'"></div>'+
       '<div class="duelTabs tabs3"><button id="hostTab">创建房间</button><button id="joinTab">加入房间</button><button id="chalTab">幽灵战书</button></div>'+
       '<div id="hostConfig">'+course(buildSetup())+
@@ -118,7 +118,7 @@ export function friendScreens({dialog,exit,connect,openChallenge,getNick=()=>'',
       '<div id="chalConfig" hidden><label for="chalInput">粘贴幽灵战书链接或战书口令</label>'+
         '<textarea id="chalInput" rows="3" maxlength="4600" spellcheck="false" placeholder="粘贴好友发来的 #challenge=... 战书消息或链接，同车同调校离线迎战"></textarea>'+
         '<div id="chalHint" role="status">提示：在「个人计时 / 漂移大师 / 弯道练习」完赛结算页可一键生成你的幽灵战书。</div></div>'+
-      '<label id="relayChoice"><input type="checkbox" id="relayOnly">仅用中继 <small>关闭直连加速。请双方都更新到 3.5.2</small></label>'+
+      '<label id="relayChoice"><input type="checkbox" id="relayOnly">仅用中继 <small>关闭直连加速。请双方都更新到 3.5.3</small></label>'+
       rules+privacy,
       [['创建房间',()=>connect(true,'',buildSetup())],[back,exit]]);
 
@@ -219,7 +219,7 @@ export function friendScreens({dialog,exit,connect,openChallenge,getNick=()=>'',
     dialog('等待好友加入','<div class="roomTicket"><small>房间码　/　1 / '+room.capacity()+' 人等待中</small>'+
       '<strong id="roomCode">'+room.code+'</strong>'+
       '<div class="inviteActions"><button id="copyCode">复制房间码</button><button id="copyInvite">复制邀请链接</button></div>'+
-      '<div id="copyHint" role="status">请保持游戏在前台。好友打开 3.5.2，点「加入房间」输入房间码。</div></div>'+
+      '<div id="copyHint" role="status">请保持游戏在前台。好友打开 3.5.3，点「加入房间」输入房间码。</div></div>'+
       course(room.setup)+privacy,[['取消房间',exit]]);
     $('copyCode').onclick=()=>copyText(room.code,$('copyHint'),'房间码');
     $('copyInvite').onclick=()=>copyText(inviteRoot+room.code,$('copyHint'),'邀请链接');

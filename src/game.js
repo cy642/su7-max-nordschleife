@@ -837,7 +837,7 @@ bind('snapBtn',()=>{
  c.font='600 '+Math.round(barH*.24)+'px Consolas,"Microsoft YaHei",monospace';
  const meta=(modeBeforePhoto==='garage'?'PERFORMANCE SHOWROOM':routeInfo.name+' · '+Math.round(Math.abs(player.v)*3.6)+' KM/H · '+getWeather(weatherId).label);
  c.textAlign='right';
- c.fillText(meta+'  |  NORDRUN 3.5.2',w-padX,cy);
+ c.fillText(meta+'  |  NORDRUN 3.5.3',w-padX,cy);
  // Shutter flash + download
  const flash=document.createElement('div');flash.className='shutterFlash';app.append(flash);
  setTimeout(()=>flash.remove(),450);

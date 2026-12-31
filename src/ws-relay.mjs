@@ -1,5 +1,9 @@
 // Lightweight zero-dependency MQTT 3.1.1 over WebSocket relay for symmetric NAT / firewall fallback.
 // Supports 1-to-1 guest links, multi-guest host star hubs, and transparent WebSocket drop auto-recovery.
+export const GUANGZHOU = 'wss://8.148.229.17/race/v1';
+// Stop advertising the address before the current server lease expires.
+export const activeRelays = (now=Date.now()) => now<Date.UTC(2027,5,29)
+  ? [GUANGZHOU,...BROKERS] : [...BROKERS];
 const BROKERS = [
   'wss://broker.emqx.io:8084/mqtt',
   'wss://broker.hivemq.com:8884/mqtt'
@@ -57,6 +61,7 @@ class RelayPeerConn {
     for (const fn of [...(this.listeners.get(event) || [])]) fn(...args);
   }
   get bufferSize() { return this.hub.bufferSize; }
+  get isGuangzhou() { return this.hub.currentUrl===GUANGZHOU; }
   send(data) {
     if (!this.open || this.hub.closed) throw new Error('relay channel unavailable');
     if (!this.hub.sendTo(this.peer, data)) throw new Error('relay queue full');
@@ -71,7 +76,7 @@ class RelayPeerConn {
 }
 
 export class MqttRelayConn {
-  constructor({host, code, codec = null, brokers = BROKERS, maxRecoveries = 4, retryDelayMs = 320, WebSocketImpl = globalThis.WebSocket}) {
+  constructor({host, code, codec = null, brokers = activeRelays(), maxRecoveries = 4, retryDelayMs = 320, WebSocketImpl = globalThis.WebSocket}) {
     this.host = host;
     this.code = code;
     this.codec = codec;
@@ -170,6 +175,7 @@ export class MqttRelayConn {
     if (!recovering || advanceBroker || !this.currentUrl) {
       this.currentUrl = this.brokers[this.brokerIdx++ % this.brokers.length];
     }
+    const nativeRelay=this.currentUrl===GUANGZHOU;
     let ws;
     const retry = () => {
       if (this.closed || this.ws !== ws) return;
@@ -177,7 +183,7 @@ export class MqttRelayConn {
       else { this.resetSocket(); this.dial(); }
     };
     try {
-      ws = this.ws = new this.WebSocketImpl(this.currentUrl, 'mqtt');
+      ws = this.ws = new this.WebSocketImpl(this.currentUrl, nativeRelay?'nordrun.v1':'mqtt');
       ws.binaryType = 'arraybuffer';
     } catch {
       if (this.open) this.scheduleRecovery();
@@ -192,13 +198,51 @@ export class MqttRelayConn {
     this.connectTimer = setTimeout(retry, 7500);
     ws.onopen = () => {
       if (this.closed || ws !== this.ws) return;
+      if(nativeRelay){
+        if(!this.codec||!/^v2-[a-f0-9]{32}$/.test(this.code)){retry();return;}
+        write((this.host?'h:':'g:')+this.code);
+        return;
+      }
       // MQTT 3.1.1 CONNECT: protocol MQTT(4), cleanSession(0x02), keepAlive=30s
       const clientId = 'nr-' + this.code.slice(0, 4) + '-' + this.sid + (this.recoveries ? '-' + this.recoveries : '');
       write(mqttPacket(0x10, [...strField('MQTT'), 4, 2, 0, 30, ...strField(clientId)]));
     };
     ws.onerror = ws.onclose = retry;
+    const subscribed = () => {
+      this.subscribed = true;
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+      const wasOpen = this.open;
+      this.open = true;
+      this.recoveries = 0;
+      if(!nativeRelay)this.keepalive = setInterval(() => {
+        if (ws === this.ws && ws.readyState === 1) write(new Uint8Array([0xC0, 0x00]));
+      }, 18000);
+      this.flushPending();
+      if (!wasOpen && ws === this.ws) this.emit('open');
+    };
+    const deliver = raw => {
+      if (!this.codec) this.receiveText(dec.decode(raw));
+      else {
+        // Use one ordered decode chain per socket. A discarded packet
+        // must never block or reorder the following control packets.
+        incoming = incoming.then(async () => {
+          if (ws !== this.ws) return;
+          let text;
+          try { text = await this.codec.decode(raw); } catch { return; }
+          if (ws === this.ws) this.receiveText(text);
+        });
+      }
+    };
     ws.onmessage = ev => {
       if (this.closed || ws !== this.ws) return;
+      if(nativeRelay){
+        if(!this.subscribed){
+          if(ev.data!=='ready'){retry();return;}
+          subscribed();
+        }else if(ev.data instanceof ArrayBuffer)deliver(new Uint8Array(ev.data));
+        return;
+      }
       const u = new Uint8Array(ev.data);
       let off = 0;
       while (ws === this.ws && off < u.length) {
@@ -223,34 +267,14 @@ export class MqttRelayConn {
           if (!connected || payload.length !== 3 || payload[0] !== 0 || payload[1] !== 1 || payload[2] !== 0) {
             retry(); return;
           }
-          this.subscribed = true;
-          clearTimeout(this.connectTimer);
-          this.connectTimer = null;
-          const wasOpen = this.open;
-          this.open = true;
-          this.recoveries = 0;
-          this.keepalive = setInterval(() => {
-            if (ws === this.ws && ws.readyState === 1) write(new Uint8Array([0xC0, 0x00]));
-          }, 18000);
-          this.flushPending();
-          if (!wasOpen && ws === this.ws) this.emit('open');
+          subscribed();
         } else if (kind === 3) { // PUBLISH
           const tlen = (payload[0] << 8) | payload[1];
           const qos = (hdr >> 1) & 3;
           const start = 2 + tlen + (qos ? 2 : 0);
           if (!connected || (hdr & 1) || start >= payload.length) continue;
           const raw = payload.subarray(start);
-          if (!this.codec) this.receiveText(dec.decode(raw));
-          else {
-            // Use one ordered decode chain per socket. A discarded packet
-            // must never block or reorder the following control packets.
-            incoming = incoming.then(async () => {
-              if (ws !== this.ws) return;
-              let text;
-              try { text = await this.codec.decode(raw); } catch { return; }
-              if (ws === this.ws) this.receiveText(text);
-            });
-          }
+          deliver(raw);
         }
       }
     };
@@ -352,7 +376,7 @@ export class MqttRelayConn {
         if (this.ws !== ws) return;
         if (ws.readyState !== 1) { this.scheduleRecovery(); return; }
         try {
-          ws.send(mqttPacket(0x30, [...strField(this.pubTopic), ...payload]));
+          ws.send(this.currentUrl===GUANGZHOU?payload:mqttPacket(0x30, [...strField(this.pubTopic), ...payload]));
         } catch {
           this.scheduleRecovery();
           return;
@@ -434,14 +458,14 @@ export class MqttRelayConn {
   }
   close() {
     if (this.closed) return;
-    if (this.subscribed && this.ws?.readyState === 1) {
+    if (this.currentUrl!==GUANGZHOU && this.subscribed && this.ws?.readyState === 1) {
       try { this.ws.send(new Uint8Array([0xE0, 0x00])); } catch {}
     }
     this.terminate(false);
   }
 }
 
-// The host listens on both existing services. A guest measures end-to-end
+// The host listens on the Guangzhou relay and public fallback services. A guest measures end-to-end
 // round trips to this specific room, then sends a single join on the winner.
 // Only the selected socket carries that guest's driving data.
 class RoomRoutes {
@@ -463,7 +487,7 @@ class RoomRoutes {
           return;
         }
         const probe = () => {
-          if (this.closed || this.winner || !link.subscribed) return;
+          if (this.closed || this.winner || !link.subscribed || route.samples.length>=3) return;
           const at = performance.now();
           route.probes.add(at);
           link.sendTo('*', {kind:'route-check', at});
@@ -471,9 +495,12 @@ class RoomRoutes {
         probe();
         this.later(probe, 150);
         this.later(probe, 300);
-        // Legacy rooms do not answer route checks. Fall back to the first
-        // reachable service rather than waiting out the connection timeout.
-        this.later(() => this.choose(), 3200);
+        // The fastest socket may be reachable by only one player. Recheck
+        // when the host is still attaching to the public fallback services.
+        for (const delay of [1200,2600,4900]) this.later(probe, delay);
+        // Older MQTT clients may not reply to checks. They cannot be on
+        // the private relay. Allow time for a slower public handshake.
+        if (url!==GUANGZHOU) this.later(() => this.choose(true), 3200);
       });
       if (host) link.on('connection', conn => this.emit('connection', conn));
       else {
@@ -486,7 +513,10 @@ class RoomRoutes {
             this.answered = true;
             this.later(() => this.choose(), Math.min(1600, Math.max(450, ms + 450)));
           }
-          if (this.routes.every(r => r.link.closed || r.samples.length === 3)) this.choose();
+          // Three low-latency replies from the local service are enough;
+          // slower public routes shouldn't hold the handshake open.
+          if ((url===GUANGZHOU && route.samples.length===3 && Math.max(...route.samples)<220)
+            || this.routes.every(r => r.link.closed || r.samples.length === 3)) this.choose();
         });
       }
       const lost = () => {
@@ -509,13 +539,14 @@ class RoomRoutes {
   }
   later(fn, ms) { this.timers.push(setTimeout(fn, ms)); }
   clear() { for (const id of this.timers) clearTimeout(id); this.timers.length = 0; }
-  choose() {
+  choose(legacy=false) {
     if (this.winner || this.closed) return;
     const score = r => {
       const arr = [...r.samples].sort((a,b) => a-b);
       return arr.length ? arr[Math.floor(arr.length/2)] + (3-arr.length)*50 : Infinity;
     };
-    const available = this.routes.filter(r => r.link.subscribed).sort((a,b) => score(a)-score(b));
+    const available = this.routes.filter(r => r.link.subscribed &&
+      (r.samples.length || (legacy && r.link.currentUrl!==GUANGZHOU))).sort((a,b) => score(a)-score(b));
     if (!available.length) return;
     this.winner = available[0].link;
     this.clear();
@@ -523,6 +554,7 @@ class RoomRoutes {
     this.open = true;
     this.emit('open');
   }
+  get isGuangzhou() { return this.winner?.currentUrl===GUANGZHOU; }
   get bufferSize() { return this.winner?.bufferSize || 0; }
   send(packet) { this.winner.send(packet); }
   close() {
@@ -535,6 +567,6 @@ class RoomRoutes {
 }
 
 export function createMqttRelay(opts) {
-  const brokers = opts.brokers || BROKERS;
+  const brokers = opts.brokers || activeRelays();
   return brokers.length > 1 ? new RoomRoutes(opts, brokers) : new MqttRelayConn(opts);
 }

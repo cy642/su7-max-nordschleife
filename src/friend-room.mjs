@@ -399,15 +399,16 @@ export class FriendRoom {
 
   network(){
     const links=this.host?this.welcomedGuests():[this];
-    let direct=0,rtt=null;
+    let direct=0,rtt=null,guangzhou=0;
     for(const link of links){
       const fast=link.fast?.rtt;
       const active=fast!=null&&fast<(link.rtt??600);
       if(link.transport==='p2p'||active)direct++;
+      else if(link.conn?.isGuangzhou)guangzhou++;
       const ms=active?fast:link.rtt;
       if(ms!=null)rtt=Math.max(rtt||0,ms);
     }
-    const label=this.transport==='p2p'?'直连':!direct?'中继':direct===links.length?'直连加速':'混合';
+    const label=this.transport==='p2p'?'直连':!direct?(guangzhou&&guangzhou===links.length?'广州中继':guangzhou?'混合':'中继'):direct===links.length?'直连加速':'混合';
     return {label,rtt};
   }
 

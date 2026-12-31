@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {MqttRelayConn,createMqttRelay} from '../src/ws-relay.mjs';
+import {MqttRelayConn,createMqttRelay,GUANGZHOU,activeRelays} from '../src/ws-relay.mjs';
 import {makeMockMqttBroker} from './helpers/mock-mqtt.mjs';
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -360,4 +360,67 @@ test('path selection works with only the secondary service online',async t=>{
     guest.on('open',()=>{clearTimeout(timer);resolve();});
   });
   assert.equal(guest.winner.currentUrl,'other');
+});
+
+
+test('the leased address is disabled before expiry and public routes remain',()=>{
+  const before=activeRelays(Date.UTC(2027,0,15));
+  assert.equal(before[0],GUANGZHOU);
+  assert.deepEqual(activeRelays(Date.UTC(2027,5,29)),before.slice(1));
+  assert.equal(before.length,3);
+});
+
+test('the regional link only sends an opaque topic and binary packets after ready', async t=>{
+  const writes=[];
+  class Wire {
+    constructor(url,proto){
+      this.protocol=proto;
+      this.readyState=1;
+      queueMicrotask(()=>this.onopen());
+    }
+    send(packet){writes.push(packet);}
+    close(){this.readyState=3;}
+  }
+  const code='v2-'+('f'.repeat(32));
+  const peer=new MqttRelayConn({host:false,codec:tagged,code,brokers:[GUANGZHOU],WebSocketImpl:Wire});
+  t.after(()=>peer.close());
+  await settled();
+  assert.equal(peer.open,false);
+  assert.equal(peer.ws.protocol,'nordrun.v1');
+  assert.deepEqual(writes,['g:'+code]);
+  peer.ws.onmessage({data:'ready'});
+  peer.send({kind:'relay-join'});
+  await settled();
+  assert.equal(writes.length,2);
+  const json=JSON.parse(await tagged.decode(writes[1]));
+  assert.equal(json.d.kind,'relay-join');
+  const incoming=await tagged.encode(JSON.stringify({f:'h',t:peer.sid,d:{kind:'hello'}}));
+  let got;
+  peer.on('data',d=>{got=d;});
+  peer.ws.onmessage({data:incoming.buffer});
+  await settled();
+  assert.deepEqual(got,{kind:'hello'});
+});
+
+test('a regional socket without the host cannot win over a shared public route',async t=>{
+  const {MockWS}=makeMockMqttBroker();
+  class Socket {
+    constructor(url){
+      if(url!==GUANGZHOU)return new MockWS(url);
+      const ws=new MockWS(url);
+      ws.send=packet=>{
+        if(typeof packet==='string')queueMicrotask(()=>ws.onmessage?.({data:'ready'}));
+      };
+      return ws;
+    }
+  }
+  const opts={code:'v2-'+'a'.repeat(32),codec:tagged,WebSocketImpl:Socket};
+  const host=new MqttRelayConn({...opts,host:true,brokers:['public']});
+  const guest=createMqttRelay({...opts,host:false,brokers:[GUANGZHOU,'public']});
+  t.after(()=>{guest.close();host.close();});
+  await settled();
+  assert.ok(guest.routes[0].link.subscribed);
+  guest.choose(true);
+  assert.ok(guest.open);
+  assert.equal(guest.winner.currentUrl,'public');
 });

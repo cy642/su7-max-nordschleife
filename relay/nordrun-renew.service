@@ -1,0 +1,7 @@
+[Unit]
+Description=Renew Nordrun short-lived IP certificate if needed
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/nordrun-env/bin/certbot renew -n --quiet --cert-name nordrun --deploy-hook "/usr/bin/systemctl try-restart nordrun.service"

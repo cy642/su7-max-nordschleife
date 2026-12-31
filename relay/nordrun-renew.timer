@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Nordrun certificate renewal twice daily
+
+[Timer]
+OnCalendar=*-*-* 03,15:15:00 UTC
+RandomizedDelaySec=25min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

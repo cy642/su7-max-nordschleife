@@ -52,12 +52,28 @@ def run(mode, rule):
                         super(url,...args);
                       }
                     };""")
+                if os.environ.get('BLOCK_GZ_HOST') and p == host:
+                    p.add_init_script("""window.WebSocket=class extends WebSocket{
+                      constructor(url,proto){
+                        if(proto==='nordrun.v1')throw new Error('regional service unreachable');
+                        super(url,proto);
+                      }
+                    }""")
                 if mode == 'relay':
                     p.add_init_script("""window.RTCPeerConnection=class extends RTCPeerConnection{
                       setRemoteDescription(d){window.rtcTried=true;return super.setRemoteDescription(d);}
                       setLocalDescription(d){window.rtcTried=true;return super.setLocalDescription(d);}
                     };""")
-                p.goto(url)
+                if os.environ.get('NORDRUN_PREVIEW'):
+                    # Only the local game file is intercepted. The two
+                    # production origins and live WebSockets exercise the relay.
+                    origin = ('https://cy642.github.io/su7-max-nordschleife/' if p == host
+                              else 'https://appassets.androidplatform.net/game/index.html')
+                    p.route(origin + '**', lambda route: route.fulfill(
+                        path=Path.cwd()/'index.html', content_type='text/html'))
+                    p.goto(origin + '?qa=1&route=cyber')
+                else:
+                    p.goto(url)
                 p.wait_for_function('!!window.__qa')
                 p.locator('#friendsBtn').click()
                 if mode == 'relay':
@@ -86,6 +102,9 @@ def run(mode, rule):
                 p.wait_for_function("__qa.state().state==='race'")
                 p.keyboard.down('w')
             report('race')
+            if mode == 'relay' and os.environ.get('EXPECT_RELAY'):
+                for p in drivers:
+                    assert p.evaluate('__qa.friend().network.label') == os.environ['EXPECT_RELAY']
             if rule == 'items':
                 host.wait_for_function('__qa.state().s>22')
                 shot(host,'gate')
@@ -125,7 +144,7 @@ def run(mode, rule):
             if mode == 'shortcut':
                 host.evaluate('window.testDirect.close()')
                 for p in drivers:
-                    p.wait_for_function("__qa.friend().network.label==='中继'")
+                    p.wait_for_function("__qa.friend().network.label.endsWith('中继')")
                     before = p.evaluate('__qa.friend().remote.s')
                     p.wait_for_function('s=>__qa.friend().remote.s>s+70', arg=before, timeout=10000)
                 report('restored relay')
