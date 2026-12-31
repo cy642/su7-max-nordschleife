@@ -1,3 +1,5 @@
+import {carContact} from './friend-contact.mjs';
+import {getVehicle} from './vehicles.mjs';
 // Two-driver events use the green-light clock. Only the host issues events.
 // No local physics step or rewound camera position can award a second pickup.
 export const DUELS={
@@ -12,11 +14,11 @@ export const gateAt=index=>90+index*300;
 const slotOK=n=>n===0||n===1;
 const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
 
-export function newPlay(rule,round,total){
+export function newPlay(rule,round,total,vehicle='max'){
   if(!isArcade(rule))return null;
   const driver=()=>({next:0,token:0,item:rule==='bumper'?'dash':'',ready:0,
     boost:0,shield:0,shieldFrom:0,incoming:0,grace:0,slow:0,kick:0,hits:0,uses:0});
-  return {rule,round,total,cars:[driver(),driver()],seq:0,contactAt:0,previous:null};
+  return {rule,round,total,vehicle,cars:[driver(),driver()],seq:0,contactAt:0,previous:null};
 }
 
 // Each pair gets attack/defence and then a sprint, swapping sides every cycle.
@@ -90,17 +92,6 @@ export function usePower(play,slot,token,t,send,latency=0,pressed=t){
   return issue(play,fields,send);
 }
 
-// Sweep through the overlap box to catch fast approaches even between packets.
-function intersects(before,after){
-  let enter=0,leave=1;
-  for(const [axis,radius] of [['s',4.62],['x',1.96]]){
-    const start=before[axis],d=after[axis]-start;
-    if(Math.abs(d)<1e-6){if(Math.abs(start)>radius)return false;continue;}
-    const a=(-radius-start)/d,b=(radius-start)/d;
-    enter=Math.max(enter,Math.min(a,b));leave=Math.min(leave,Math.max(a,b));
-  }
-  return enter<=leave;
-}
 export function advancePlay(play,poses,t,send){
   if(!play||t<0)return;
   if(play.rule==='items'){
@@ -118,17 +109,19 @@ export function advancePlay(play,poses,t,send){
   }
   const [a,b]=poses;
   if(!a||!b||t<.6)return;
-  const now={x:b.lane-a.lane,s:b.s-a.s,t};
+  const now={x:b.lane-a.lane,z:b.s-a.s,t};
   const prev=play.previous;
   play.previous=now;
-  if(t<play.contactAt||!intersects(prev&&t-prev.t<.25?prev:now,now))return;
+  if(t<play.contactAt)return;
+  const contact=carContact(a,b,getVehicle(play.vehicle),prev&&t-prev.t<.25?prev:null);
+  if(!contact)return;
   const charged=play.cars.map(c=>c.boost>t);
   const push=p=>Math.abs(p.v*Math.sin(p.h||0));
   const delta=a.v-b.v;
   const slot=charged[0]!==charged[1]?Number(charged[1]):Math.abs(delta)>2?Number(delta<0):Number(push(b)>push(a));
   const side=(Math.sign(prev?.x)||Math.sign(now.x)||1)*(slot===0?1:-1);
   const strength=charged[0]&&charged[1]?0:charged[slot]?2:Math.abs(delta)>2||Math.max(push(a),push(b))>1?1:0;
-  issue(play,{type:'hit',slot,side,strength,t},send);
+  issue(play,{type:'hit',slot,side,strength,t,nx:contact.nx,nz:contact.nz,closing:contact.closing},send);
 }
 
 export function drivePower(car,p,inputs,dt,t,bumper,trailing){

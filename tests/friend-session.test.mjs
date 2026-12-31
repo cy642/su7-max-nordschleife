@@ -223,3 +223,28 @@ test('a missing relay leave is retried before the disconnect timeout',async t=>{
   assert.match(guest.error,/解散/);
   assert.equal(attempts,2);
 });
+
+test('two guests can collide after the host finishes without hitting a third driver',async t=>{
+  const {host,players,join,tick}=session(t,{maxPlayers:4});
+  await flush();
+  const one=await join(),two=await join();
+  await join();
+  const hits=players.map(()=>[]);
+  players.forEach((p,i)=>{
+    p.onEvent=ev=>{if(ev.type==='contact')hits[i].push(ev.hit);};
+    p.ready();
+  });
+  await flush();
+  for(let i=0;i<80;i++)await tick();
+  host.finish(50);
+  await flush();
+  const ts=host.seconds();
+  const car={s:1500,lane:0,v:40,h:0,steer:0,roll:0,pitch:0};
+  one.position(car,ts,0,false);
+  two.position({...car,lane:1.92},ts,0,false);
+  await flush();
+  assert.deepEqual(hits.map(list=>list.length),[0,1,1,0]);
+  assert.equal(hits[1][0].slot,two.slot);
+  assert.equal(hits[2][0].slot,one.slot);
+  assert.equal(hits[1][0].nx,-hits[2][0].nx);
+});

@@ -950,3 +950,33 @@ test('host validates power use, both sides see the same hits, a rematch clears t
   assert.equal(host.play.cars[1].uses,0);
   assert.deepEqual(host.play.cars,guest.play.cars);
 });
+
+for(const rule of ['race','drift','items']){
+  test(rule+' shares one mirrored collision and ignores replay, stale and wrong-round hits',t=>{
+    const {host,guest,start,advance}=pair(t,rule==='race'?setup:{...setup,rule});
+    const a=[],b=[];
+    host.onEvent=e=>{if(e.type==='contact')a.push(e.hit);};
+    guest.onEvent=e=>{if(e.type==='contact')b.push(e.hit);};
+    start();
+    advance(1000);
+    host.position({...car,lane:-1.1},1,0,false);
+    guest.position({...car,lane:1.1},1,0,false);
+    advance(100);
+    host.position({...car,s:12,lane:-.65,h:.1},1.1,0,false);
+    guest.position({...car,s:12,lane:1.1},1.1,0,false);
+    advance(100);
+    assert.equal(a.length,1);
+    assert.equal(b.length,1);
+    assert.ok(a[0].nx>.9);
+    assert.equal(a[0].nx,-b[0].nx);
+    assert.equal(a[0].closing,b[0].closing);
+    const packet={kind:'contact',round:1,hit:{...b[0]}};
+    guest.receive(packet);
+    guest.receive({...packet,round:0,hit:{...b[0],t:1.2}});
+    guest.receive({...packet,hit:{...b[0],t:1.2,nx:1000}});
+    guest.receive({...packet,hit:{...b[0],t:11}});
+    host.receive({...packet,hit:{...a[0],t:1.2}});
+    assert.equal(a.length,1);
+    assert.equal(b.length,1);
+  });
+}

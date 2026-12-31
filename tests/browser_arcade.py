@@ -5,7 +5,50 @@ import argparse
 from playwright.sync_api import sync_playwright
 
 
-def run(mode, rule):
+def check_contact(host, guest, shot, rear):
+    host.wait_for_function('__qa.state().speed>24')
+    for p in (host, guest):
+        p.evaluate("""()=>{
+            window.closeFrames=window.hiddenFrames=0;
+            function measure(){
+                const f=__qa.friend(), s=__qa.state(), o=f?.remote;
+                if(!o || s.state!=='race')return;
+                if(Math.abs(o.lane-s.lane)<3.2 && Math.abs(o.s-s.s)<6.6){
+                    closeFrames++;
+                    if(!f.visible || f.opacity<.99)hiddenFrames++;
+                }
+                requestAnimationFrame(measure);
+            }
+            measure();
+        }""")
+    host.keyboard.down('d')
+    host.wait_for_function('__qa.state().lane>0.05 || __qa.friend().contacts>0', polling=10, timeout=4500)
+    host.keyboard.up('d')
+    if rear:
+        guest.wait_for_function('__qa.state().elapsed>4.5')
+        guest.keyboard.up('w')
+        guest.keyboard.down('s')
+    for p in (host, guest):
+        p.wait_for_function('__qa.friend().contacts>0', timeout=6000)
+    shot(host, 'rear-impact' if rear else 'side-impact')
+    if rear:
+        guest.keyboard.up('s')
+        guest.keyboard.down('w')
+    for p in (host, guest):
+        p.wait_for_function('__qa.state().elapsed>__qa.friend().lastContact.t+1.15')
+        frames, hidden, count = p.evaluate('[closeFrames,hiddenFrames,__qa.friend().contacts]')
+        print('close frames', frames, 'hidden', hidden, 'hits', count, flush=True)
+        assert frames and not hidden and count == 1
+    axis = 'nz' if rear else 'nx'
+    a, b = [p.evaluate('__qa.friend().lastContact') for p in (host, guest)]
+    assert a[axis] > .65 and a[axis] == -b[axis]
+    if rear:
+        assert host.evaluate('__qa.friend().remote.s > __qa.state().s')
+    else:
+        assert host.evaluate('__qa.friend().remote.lane - __qa.state().lane > 1.96')
+
+
+def run(mode, rule, contact=None):
     url = os.environ.get('GAME_URL') or (Path.cwd()/'index.html').as_uri()
     url += ('&' if '?' in url else '?') + 'qa=1&route=cyber'
     errors = []
@@ -79,8 +122,11 @@ def run(mode, rule):
                 if mode == 'relay':
                     p.locator('#relayOnly').check()
             host.locator('[data-duel-rule="'+rule+'"]').click()
-            assert host.locator('#hostAiPick').is_disabled()
-            assert host.locator('[data-duel-max="2"]').is_disabled()
+            if rule in ['items', 'bumper']:
+                assert host.locator('#hostAiPick').is_disabled()
+                assert host.locator('[data-duel-max="2"]').is_disabled()
+            else:
+                host.locator('[data-duel-max="2"]').click()
             shot(host, 'room')
             host.locator('#primary').click()
             code = host.locator('#roomCode').inner_text()
@@ -89,7 +135,7 @@ def run(mode, rule):
             guest.locator('#primary').click()
             for p in drivers:
                 p.wait_for_function("__qa.friend()?.phase==='lobby'")
-                assert p.evaluate('__qa.friend().setup.rule') == rule
+                assert p.evaluate("__qa.friend().setup.rule||'race'") == rule
                 assert p.evaluate('__qa.friend().aiCount') == 0
             report('lobby')
             if mode == 'shortcut':
@@ -100,12 +146,20 @@ def run(mode, rule):
                 p.locator('#primary').click()
             for p in drivers:
                 p.wait_for_function("__qa.state().state==='race'")
-                p.keyboard.down('w')
+            if contact == 'rear':
+                guest.keyboard.down('w')
+                guest.wait_for_function('__qa.state().elapsed>.54')
+                host.keyboard.down('w')
+            else:
+                for p in drivers:
+                    p.keyboard.down('w')
             report('race')
             if mode == 'relay' and os.environ.get('EXPECT_RELAY'):
                 for p in drivers:
                     assert p.evaluate('__qa.friend().network.label') == os.environ['EXPECT_RELAY']
-            if rule == 'items':
+            if contact or rule in ['race','drift']:
+                check_contact(host, guest, shot, contact == 'rear')
+            elif rule == 'items':
                 host.wait_for_function('__qa.state().s>22')
                 shot(host,'gate')
                 for p in drivers:
@@ -128,7 +182,7 @@ def run(mode, rule):
             else:
                 host.wait_for_function('__qa.state().speed>22')
                 host.keyboard.down('d')
-                host.wait_for_function('__qa.state().lane>0.35', polling=12)
+                host.wait_for_function('__qa.state().lane>0.05 || __qa.friend().contacts>0', polling=12)
                 host.keyboard.up('d')
                 for p in drivers:
                     p.wait_for_function('__qa.friend().play.contactAt>0',timeout=5000)
@@ -167,5 +221,6 @@ def run(mode, rule):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=['auto', 'relay', 'shortcut'])
-    parser.add_argument('rule', choices=['items', 'bumper'])
+    parser.add_argument('rule', choices=['race', 'drift', 'items', 'bumper'])
+    parser.add_argument('--contact', choices=['side', 'rear'])
     run(**vars(parser.parse_args()))

@@ -1,3 +1,4 @@
+import {presentFriend} from './friend-contact.mjs';
 import * as T from 'three';
 import {animateSpoiler,place} from './scene.js';
 import {getVehicle} from './vehicles.mjs';
@@ -116,7 +117,7 @@ export function createFriendCar(model,{alwaysGhost=false,label='好友',accent='
   const object=new T.Group(),tag=friendTag(label,accent);
   object.name=alwaysGhost?'Challenge ghost':'Friend racer';
   object.visible=false;object.add(tag);
-  let vehicle,rig;
+  let vehicle,rig,previous=null;
   function setLabel(nextLabel,nextAccent=accent){
     tag.userData.paintTag(nextLabel,nextAccent);
   }
@@ -137,21 +138,24 @@ export function createFriendCar(model,{alwaysGhost=false,label='好友',accent='
   }
   function update(pose,player,viewMode=0,lookingBack=false){
     object.visible=false;
-    if(!rig||!Number.isFinite(pose?.s)||!Number.isFinite(pose.lane))return;
+    if(!rig||!Number.isFinite(pose?.s)||!Number.isFinite(pose.lane)){previous=null;return;}
     const relative=Number.isFinite(player?.s)&&Number.isFinite(player.lane);
     const dz=relative?pose.s-player.s:Math.abs(player??12);
     const dx=relative?Math.abs(pose.lane-player.lane):0;
     const distance=Math.hypot(dz,dx);
-    if(distance>420)return;
-    const gap=Math.max(Math.abs(dz)/vehicle.length,dx/vehicle.width);
-    let visibility=smoothstep(gap,.5,1.25);
-    if(!lookingBack && viewMode<=1 && dz<0)
-      visibility*=smoothstep(dx,1.3,2.75);
-    if(alwaysGhost){
-      const minHolo=viewMode<=1?.22:0;
-      visibility=Math.max(minHolo,visibility*.64);
+    if(distance>420){previous=null;return;}
+    if(relative&&!alwaysGhost){
+      pose=presentFriend(player,pose,vehicle,previous);
+      previous={x:pose.lane-player.lane,z:pose.s-player.s};
     }
-    if(visibility<=.005)return;
+    let visibility=1;
+    if(alwaysGhost){
+      const gap=Math.max(Math.abs(dz)/vehicle.length,dx/vehicle.width);
+      visibility=smoothstep(gap,.5,1.25);
+      if(!lookingBack&&viewMode<=1&&dz<0)visibility*=smoothstep(dx,1.3,2.75);
+      visibility=Math.max(viewMode<=1?.22:0,visibility*.64);
+      if(visibility<=.005)return;
+    }
     object.visible=true;
     rig.visibility.value=visibility*(1-smoothstep(distance,340,420));
     tag.material.opacity=Math.min(1,(alwaysGhost?visibility*1.45:visibility))*(1-smoothstep(distance,95,155));
@@ -164,5 +168,5 @@ export function createFriendCar(model,{alwaysGhost=false,label='好友',accent='
     rig?.dispose();rig=null;vehicle=null;
     tag.material.map.dispose();tag.material.dispose();
   }
-  return {object,setVehicle,setLabel,update,dispose};
+  return {object,setVehicle,setLabel,update,dispose,get opacity(){return object.visible?rig.visibility.value:0;}};
 }

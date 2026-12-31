@@ -1,3 +1,4 @@
+import {carContact} from './friend-contact.mjs';
 import {isArcade,newPlay,usePower,applyEvent,advancePlay} from './duel-play.mjs';
 import {ROUTES} from './routes.mjs';
 import {VEHICLES} from './vehicles.mjs';
@@ -901,6 +902,7 @@ export class FriendRoom {
       if(!p||!prev||p.t<=prev.t||p.t>this.seconds()+1||Math.abs(p.s-prev.s)>135*(p.t-prev.t)+7)return;
       entry.frames.push(p);
       if(entry.frames.length>20)entry.frames.shift();
+      this.checkContacts();
       // Relay pose to other guests in 3-4 player party rooms
       this.sendTelemetry('pose',{slot:entry.slot,p:m.p},entry.slot);
       return;
@@ -1025,6 +1027,10 @@ export class FriendRoom {
       this.go(m.at);return;
     }
     if(this.phase!=='racing')return;
+    if(m.kind==='contact'){
+      this.receiveContact(m.hit);
+      return;
+    }
     if(m.kind==='duel-event'&&this.play){
       const e=m.event;
       if(e&&e.t<=this.seconds()+1&&applyEvent(this.play,e)){
@@ -1182,7 +1188,9 @@ export class FriendRoom {
     this.gridSize=this.activeSlots.length;
     const route=ROUTES[this.setup.route];
     this.total=this.setup.mode==='full'?route.length:route.sprint;
-    this.play=newPlay(this.setup.rule,this.round,this.total);
+    this.play=newPlay(this.setup.rule,this.round,this.total,this.setup.vehicle);
+    this.contactPairs=new Map();
+    this.lastContactTimes=new Map();
 
     const list=this.host?this.racingGuests():[...this.opponents.values()];
     for(const p of list){
@@ -1276,6 +1284,55 @@ export class FriendRoom {
     return p?this.sampleFrames(p.frames,t):this.sampleFrames(this._primaryFrames,t);
   }
 
+  receiveContact(hit){
+    if(this.closed||this.phase!=='racing'||this.localFinish!=null||!hit)return;
+    const {slot,t,nx,nz,closing}=hit;
+    const other=this.host?this.guests.get(slot):this.opponents.get(slot);
+    const now=this.seconds();
+    if(!other||other.finish!=null||!finite(t,now-1.6,now+.35)||
+      !finite(nx,-1,1)||!finite(nz,-1,1)||!finite(closing,0,70)||
+      Math.abs(nx*nx+nz*nz-1)>.002||t<=(this.lastContactTimes.get(slot)??-1))return;
+    this.lastContactTimes.set(slot,t);
+    this.onEvent?.({type:'contact',hit:{slot,t,nx,nz,closing}});
+  }
+
+  // Use overlapping *recorded* history, including between two guests. Run
+  // on packet arrival as well so guest pairs still collide after host finish.
+  checkContacts(){
+    if(!this.host||this.phase!=='racing'||this.setup.rule==='bumper'||!this.contactPairs)return;
+    const now=this.seconds();
+    if(now<=0)return;
+    const drivers=this.racingGuests().filter(g=>g.finish==null);
+    if(this.localFinish==null)drivers.unshift({slot:0,frames:this.history});
+    for(let i=0;i<drivers.length;i++)for(let j=i+1;j<drivers.length;j++){
+      const a=drivers[i],b=drivers[j];
+      const t=Math.min(a.frames.at(-1)?.t,b.frames.at(-1)?.t);
+      if(!finite(t,Math.max(.02,now-.85),now+.15)||t<a.frames[0].t||t<b.frames[0].t)continue;
+      const key=a.slot*4+b.slot;
+      const prev=this.contactPairs.get(key);
+      if(prev&&t<=prev.t)continue;
+      const p=poseAt(a.frames,t,this.total,0),q=poseAt(b.frames,t,this.total,0);
+      const pair={x:q.lane-p.lane,z:q.s-p.s,t,ready:prev?.ready??0};
+      this.contactPairs.set(key,pair);
+      if(t<pair.ready)continue;
+      const touch=carContact(p,q,VEHICLES[this.setup.vehicle],prev&&t-prev.t<=.25?prev:null);
+      if(!touch)continue;
+      // Sustained rubbing uses the previous impulse, not repeated hit awards.
+      if(prev?.ready&&t-prev.ready<.48&&touch.closing<1.5)continue;
+      pair.ready=t+.65;
+      const sendHit=(driver,slot,sign)=>{
+        const hit={slot,t,nx:sign*touch.nx,nz:sign*touch.nz,closing:touch.closing};
+        if(driver.slot===0)this.receiveContact(hit);
+        else{
+          driver.fast?.send({kind:'contact',round:this.round,hit},driver.rtt);
+          this.sendToGuest(driver,'contact',{hit});
+        }
+      };
+      sendHit(a,b.slot,1);
+      sendHit(b,a.slot,-1);
+    }
+  }
+
   publishPlay(event){
     const peer=this.primaryPeer();
     peer?.fast?.send({kind:'duel-event',round:this.round,event},peer.rtt);
@@ -1331,6 +1388,7 @@ export class FriendRoom {
     if(this.phase!=='racing'||this.localFinish!=null||t<this.nextSend)return;
     if(t>this.history.at(-1).t)this.history.push({t,s:p.s,lane:p.lane,h:p.h,v:p.v});
     if(this.history.length>24)this.history.shift();
+    if(this.host)this.checkContacts();
     this.nextSend=t+.05;
     const packed=packPose(p,t,wing,brake);
     if(this.host){

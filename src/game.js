@@ -1,3 +1,4 @@
+import {impactDriver,stepContact,holdContact} from './friend-contact.mjs';
 import {POWER,drivePower,gateAt} from './duel-play.mjs';
 import {duelEffects} from './duel-fx.js';
 import {directUpdates} from './relay-direct.mjs';
@@ -837,7 +838,7 @@ bind('snapBtn',()=>{
  c.font='600 '+Math.round(barH*.24)+'px Consolas,"Microsoft YaHei",monospace';
  const meta=(modeBeforePhoto==='garage'?'PERFORMANCE SHOWROOM':routeInfo.name+' · '+Math.round(Math.abs(player.v)*3.6)+' KM/H · '+getWeather(weatherId).label);
  c.textAlign='right';
- c.fillText(meta+'  |  NORDRUN 3.5.3',w-padX,cy);
+ c.fillText(meta+'  |  NORDRUN 3.5.4',w-padX,cy);
  // Shutter flash + download
  const flash=document.createElement('div');flash.className='shutterFlash';app.append(flash);
  setTimeout(()=>flash.remove(),450);
@@ -1233,6 +1234,26 @@ function invited(){
  }
 }
 window.addEventListener('hashchange',invited);
+let friendContactCount=0,lastFriendContact=null;
+function friendImpact(hit,bumperText=''){
+ if(!room||state!=='race'||player.finish!=null)return;
+ const {nx,nz,closing}=hit;
+ if(![nx,nz,closing].every(Number.isFinite)||Math.abs(nx*nx+nz*nz-1)>.002||closing<0||closing>70)return;
+ impactDriver(player,hit,!!bumperText);
+ friendContactCount++;
+ lastFriendContact={nx,nz,closing,t:elapsed,slot:hit.slot};
+ const strength=clamp(closing/13+.16,0,1);
+ const side=Math.abs(nx)>.65;
+ const at=player.s+(side?-.9:Math.sign(nz)*vehicle.length*.49);
+ const lane=player.lane+(side?Math.sign(nx)*vehicle.width*.5:0);
+ const road=sample(at);
+ fx?.burstSparks({x:road.x-road.tz*lane,y:road.y,z:road.z+road.tx*lane},Math.round(20+strength*20));
+ simState.shake=Math.max(simState.shake,.25+strength*.5);
+ audio.play('hit',{group:'drive',level:.32+strength*.45,rate:1.08-strength*.24,
+   pan:nx*(lookingBack?-1:1)*.72,cooldown:.25});
+ haptic(Math.round(17+strength*26));
+ announce(bumperText||(side?'车身擦碰':nz>0?'追尾碰撞':'后车撞击'),.9);
+}
 function playFeedback(e){
  if(!room?.play||state!=='race')return;
  const mine=e.slot===(room.host?0:1);
@@ -1246,17 +1267,23 @@ function playFeedback(e){
      haptic(18);
    }
    announce((mine?'已发动 ':'对方使用 ')+POWER[e.power],1.2);
+ }else if(e.type==='hit'){
+   playFX?.flash(elapsed,false);
+   const sign=room.host?1:-1;
+   friendImpact({slot:room.remoteRacers()[0]?.slot,nx:sign*e.nx,nz:sign*e.nz,closing:e.closing},
+     !e.strength?'车身相撞':mine?'强撞命中':'受到撞击');
  }else{
-   const hit=e.type==='hit',blocked=!!e.blocked;
+   const blocked=!!e.blocked;
    playFX?.flash(elapsed,blocked);
-   simState.shake=Math.max(simState.shake,blocked?.14:hit?.46:.29);
+   simState.shake=Math.max(simState.shake,blocked?.14:.29);
    haptic(blocked?16:38);
-   audio.play(blocked?'confirm':'hit',{group:'drive',level:blocked?.32:.58,rate:hit?.91:1.2,cooldown:.25});
-   announce(hit?(!e.strength?'车身相撞':mine?'强撞命中':'受到撞击'):blocked?(mine?'护盾格挡':'对方成功格挡'):mine?'脉冲减速':'脉冲命中',1.25);
+   audio.play(blocked?'confirm':'hit',{group:'drive',level:blocked?.32:.58,rate:1.2,cooldown:.25});
+   announce(blocked?(mine?'护盾格挡':'对方成功格挡'):mine?'脉冲减速':'脉冲命中',1.25);
  }
  paintBoost();
 }
 function handleFriendEvent(ev){
+ if(ev.type==='contact'){friendImpact(ev.hit);return;}
  if(ev.type==='play'){playFeedback(ev.event);return;}
  if(ev.type==='relay-connecting'){
    const node=$('connectProgress');
@@ -1374,6 +1401,7 @@ function showRoom(){
  }
 }
 function prepareDuel(setup){
+ friendContactCount=0;lastFriendContact=null;
  soloSetup??={routeInfo,vehicle,weatherId,eventType,mode,tuneId,wing,wingOpen,driveMode};
  eventType='duel';mode=setup.mode;tuneId='balanced';weatherId=setup.weather;driveMode='sport';
  routeInfo=ROUTES[setup.route];mapRoute='';selectTrack(routeInfo.id);roadMap=createMap(routeInfo);
@@ -1554,7 +1582,7 @@ function startRace(){
    if(show)rivals.push(car);
  }
  state='countdown';remaining=3;elapsed=0;viewMode=freeDrive()?3:0;alertLife=0;wasOff=false;
- Object.assign(player,{lastImpact:0,pushSpeed:0,s:hasRivals()?-42:startDistance,lane:isDuel()?room.myGridLane():hasRivals()?2.25:0,v:0,gear:1,reverseHold:0,h:0,steer:0,roll:0,pitch:0,yawRate:0,slip:0,finish:null,contact:0});
+ Object.assign(player,{contactLock:null,friendTouch:0,friendPush:0,lastImpact:0,pushSpeed:0,s:hasRivals()?-42:startDistance,lane:isDuel()?room.myGridLane():hasRivals()?2.25:0,v:0,gear:1,reverseHold:0,h:0,steer:0,roll:0,pitch:0,yawRate:0,slip:0,finish:null,contact:0});
  sampleTrace(raceTrace,0,0,{});
  (onRunway()?runwayScene:worlds.actors).add(carRoot);
  stage.sprintFinish.visible=!onRunway()&&total<LENGTH;
@@ -1975,12 +2003,19 @@ function step(dt){
  inputs.topScale=tune.top*um.topScale;
  inputs.powerScale=um.powerScale*(simState.launchBoostTimer>0?1.18:1);
  inputs.driftScale=tune.drift*dm.driftAngle;
+ if(isDuel())stepContact(p,dt);
  if(isDuel()&&room?.play&&!room.anyHumanFinished()){
    const play=room.play,me=play.cars[room.host?0:1];
    drivePower(me,p,inputs,dt,elapsed,play.rule==='bumper',(primaryFriendPose()?.s??p.s)-p.s);
  }
  const bendNow=onRunway()?0:curvature(p.s,12);
  const grass=driveCar(p,inputs,road.grade,bendNow,wing,dt,onRunway());
+ if(isDuel()&&p.contactLock){
+   const slot=p.contactLock.slot;
+   const other=room.host?room.guests.get(slot):room.opponents.get(slot);
+   const fresh=other&&other.finish==null&&elapsed-other.frames.at(-1)?.t<.8;
+   holdContact(p,fresh?room.sampleSlot(slot,elapsed):null,dt);
+ }
  const kphNow=Math.abs(p.v)*3.6;
  runTopSpeed=Math.max(runTopSpeed,kphNow);
  // Speed Milestone skills
@@ -2051,7 +2086,7 @@ function step(dt){
    }
  }
  inputs.driftBonus=dm.driftBonus;
- stepDrift(driftState,p,inputs,grass,hit,dt);
+ stepDrift(driftState,p,inputs,grass,isDuel()&&p.friendTouch>0?{...hit,touched:true}:hit,dt);
  sampleTrace(raceTrace,elapsed,p.v,{boost:inputs.boost&&inputs.gas,drift:driftState.active,brake:brakeLights()});
  if(driftState.boostCredit>0&&boost.ready>elapsed){
    boost.ready=Math.max(elapsed,boost.ready-driftState.boostCredit);
@@ -2729,6 +2764,7 @@ async function boot(){
      round:room.round,setup:room.setup,paint:room.paint,otherPaint:room.otherPaint,wins:{...room.wins},lastEmote:room.lastEmote,
      localDrift:room.localDrift,otherDrift:room.otherDrift,
      remote:primaryFriendPose(),remotes:Object.fromEntries(friendPoses),
+     contacts:friendContactCount,lastContact:lastFriendContact,opacity:friendCars.values().next().value?.opacity,
      visible:[...friendCars.values()].some(c=>c.object.visible),rtt:room.rtt,mine:room.localFinish,theirs:room.otherFinish}:null,
    challenge:()=>activeChallenge?{name:activeChallenge.name,route:activeChallenge.route,vehicle:activeChallenge.vehicle,
      eventType:activeChallenge.eventType,time:activeChallenge.time,drift:activeChallenge.drift,

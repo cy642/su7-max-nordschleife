@@ -29,7 +29,7 @@ export function directUpdates({host,config,signal,receive,now=()=>performance.no
       else if(data.kind==='a'&&probe!==null&&data.at===probe){
         last=now();rtt=Math.max(1,Math.round(last-probe));probe=null;
         clearTimeout(timeout);
-      }else if(['pose','score','ai','duel-use','duel-event'].includes(data.kind))receive(data);
+      }else if(['pose','score','ai','duel-use','duel-event','contact'].includes(data.kind))receive(data);
     };
     dc.onopen=()=>{if(closed||timer)return;ping();timer=setInterval(ping,650);};
     dc.onclose=dc.onerror=stop;

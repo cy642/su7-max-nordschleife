@@ -13,7 +13,7 @@ const TELEMETRY = new Set(['pose', 'ai', 'score']);
 const EPHEMERAL = new Set([...TELEMETRY, 'frame', 'ping', 'pong']);
 // MQTT QoS 0 may lose a control message even if the socket stays open.
 // Confirm ordered state transitions per peer; never replay old telemetry.
-const CONTROL = new Set(['offer','hello','setup','roster','ready','load','loaded','go','finish','result','shortcut','duel-use','duel-event']);
+const CONTROL = new Set(['offer','hello','setup','roster','ready','load','loaded','go','finish','result','shortcut','duel-use','duel-event','contact']);
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 

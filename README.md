@@ -1,8 +1,14 @@
-# 北环竞速 · 小米超感车库 3.5.3
+# 北环竞速 · 小米超感车库 3.5.4
 
-[打开游戏](https://cy642.github.io/su7-max-nordschleife/?v=3.5.3)
+[打开游戏](https://cy642.github.io/su7-max-nordschleife/?v=3.5.4)
 
 [下载安卓横屏版 APK (v3.5.0)](https://github.com/cy642/su7-max-nordschleife/releases/download/android-v3.5.0/Nordrun-3.5.0.apk)
+
+## 3.5.4 好友碰撞修复
+
+建议同房车手都更新至 3.5.4 后新建房间。极速、漂移、道具和碰碰车的真人车手贴近时保持可见。侧撞会推开车身，追尾会减速，并有接触点火花、音效与震动反馈。碰碰车保留强撞技能。漂移碰撞会中断本次未结算的连击。
+
+房主按相同比赛时刻的车位、车辆尺寸与朝向判定接触。派对房只对相撞双方生效。幽灵战书仍保留虚影和穿车规则。
 
 ## 3.5.3 广州游戏中继
 
@@ -44,7 +50,7 @@
 3. **车漆同步、快捷互动与 3D 空间鸣笛**：双方在车库挑选的自定义珠光车漆会实时同步显示给好友；大厅与结算页支持一键发送快捷互动气泡；赛中按 `H` 或点击「📯 鸣笛」，好友会按两车实时距离与左右方位听到 3D 空间喇叭声。
 4. **房间比分板 & 跨网双通道兜底**：实时累计本房战绩比分与链路延迟；优先通过国内低延迟 STUN 建立 WebRTC P2P 直连，遇到双 4G/5G 对称 NAT 或防火墙时自动尝试加密 WSS 中继。
 
-两人使用同款原厂车和均衡调校，只有碰碰车模式会相互撞击。联机关闭暂停、回溯和定格摄影，不写入单机纪录或发放生涯奖励。比赛中请留在前台，连续两次点「退出」或按 Esc 可以离房。
+两人使用同款原厂车和均衡调校，真人车手间可以碰撞。联机关闭暂停、回溯和定格摄影，不写入单机纪录或发放生涯奖励。比赛中请留在前台，连续两次点「退出」或按 Esc 可以离房。
 
 ## 3.2 声音与对手
 
@@ -154,7 +160,7 @@ node --test
 
 ### 复测好友赛和战书
 
-安装 Python Playwright 与 Chromium 后，以下命令分别检查直接匹配、仅用中继、无法直连时的回落，以及战书与本地纪录隔离。除战书测试外均会建立真实临时房间。最后三项检查碰撞、道具、直连加速和断开后恢复中继。
+安装 Python Playwright 与 Chromium 后，以下命令分别检查直接匹配、仅用中继、无法直连时的回落，以及战书与本地纪录隔离。除战书测试外均会建立真实临时房间。最后五项检查碰撞、道具、直连加速和断开后恢复中继。
 
 ~~~sh
 python tests/browser_friends.py
@@ -164,4 +170,6 @@ python tests/browser_challenge.py
 python tests/browser_arcade.py auto bumper
 python tests/browser_arcade.py relay items
 python tests/browser_arcade.py shortcut items
+python tests/browser_arcade.py relay race --contact side
+python tests/browser_arcade.py relay race --contact rear
 ~~~
