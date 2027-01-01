@@ -1,5 +1,6 @@
 import {impactDriver,stepContact,holdContact} from './friend-contact.mjs';
-import {POWER,drivePower,gateAt} from './duel-play.mjs';
+import {trialGates,readGate,trialPoints,trialUnit,legTime} from './duel-trials.mjs';
+import {POWER,drivePower,gateAt,contactMode} from './duel-play.mjs';
 import {duelEffects} from './duel-fx.js';
 import {directUpdates} from './relay-direct.mjs';
 import {Peer} from 'peerjs';
@@ -226,6 +227,21 @@ function paintPower(button){
    me.boost>elapsed?'冲刺中':'补给 '+next;
  button.style.setProperty('--charge',(100*(me.item?1-time/6:0)).toFixed(1)+'%');
  const warning=$('duelWarning');
+ const bomb=play.bomb,carrier=bomb?.owner===(room.host?0:1);
+ warning.classList.toggle('fuse',!!bomb);
+ warning.classList.toggle('danger',!!carrier);
+ if(bomb){
+   const left=Math.max(0,bomb.at-elapsed);
+   warning.hidden=button.hidden||state!=='race';
+   if(!warning.hidden){
+     const label=bomb.owner===null?'领先者将携弹':carrier?'你携弹 · 撞对手传出':'对方携弹 · 躲避';
+     warning.textContent=label+' '+left.toFixed(1)+' s';
+     if(carrier&&left<=3&&lastFuseBeep!==Math.ceil(left)){
+       lastFuseBeep=Math.ceil(left);beep(false);haptic(16);
+     }
+   }
+   return;
+ }
  warning.hidden=!me.incoming||button.hidden;
  if(!warning.hidden)warning.textContent=elapsed>=me.incoming?'脉冲判定中…':(me.shield>=me.incoming?'护盾已就绪':waiting&&me.item==='shield'?'正在开启护盾':me.item==='shield'?'快开护盾！':'脉冲来袭')+' · '+Math.max(0,me.incoming-elapsed).toFixed(1)+'s';
 }
@@ -838,7 +854,7 @@ bind('snapBtn',()=>{
  c.font='600 '+Math.round(barH*.24)+'px Consolas,"Microsoft YaHei",monospace';
  const meta=(modeBeforePhoto==='garage'?'PERFORMANCE SHOWROOM':routeInfo.name+' · '+Math.round(Math.abs(player.v)*3.6)+' KM/H · '+getWeather(weatherId).label);
  c.textAlign='right';
- c.fillText(meta+'  |  NORDRUN 3.5.5',w-padX,cy);
+ c.fillText(meta+'  |  NORDRUN 3.5.6',w-padX,cy);
  // Shutter flash + download
  const flash=document.createElement('div');flash.className='shutterFlash';app.append(flash);
  setTimeout(()=>flash.remove(),450);
@@ -1148,7 +1164,7 @@ bind('pauseBtn',pause);
 
 // Friend rooms are temporary. Neither player borrows the other's garage or records.
 let room=null,soloSetup=null,duelTicks=0,leaveUntil=0;
-let duelTimer,lastDuelFrame=0,playFX=null;
+let duelTimer,lastDuelFrame=0,playFX=null,trialLines=null,waitingAiTime=0;
 const friendCars=new Map(),friendPoses=new Map();
 const SLOT_ACCENTS=['#6ef8eb','#ffb36b','#d98bff','#7aff9e'];
 const TEAM_FALLBACK=['#15b9d2','#ff8d32','#b97aff','#48e58c'];
@@ -1255,7 +1271,7 @@ function invited(){
  }
 }
 window.addEventListener('hashchange',invited);
-let friendContactCount=0,lastFriendContact=null;
+let friendContactCount=0,lastFriendContact=null,lastFuseBeep=null;
 function friendImpact(hit,bumperText=''){
  if(!room||state!=='race'||player.finish!=null)return;
  const {nx,nz,closing}=hit;
@@ -1288,10 +1304,20 @@ function playFeedback(e){
      haptic(18);
    }
    announce((mine?'已发动 ':'对方使用 ')+POWER[e.power],1.2);
+ }else if(e.type==='arm'){
+   lastFuseBeep=null;
+   beep(!mine);haptic(mine?30:12);
+   announce(mine?'炸弹上车 · 撞到对方即可传出':'对方携弹，保持距离',1.8);
+ }else if(e.type==='burst'){
+   playFX?.flash(elapsed,false,e.slot);
+   if(mine){simState.shake=Math.max(simState.shake,.55);haptic(55);}
+   audio.play('hit',{group:'drive',level:mine?.85:.38,rate:.72,cooldown:.25});
+   announce(mine?'炸弹引爆 · 减速 2 秒':'对方引爆 · 趁机超越',1.45);
  }else if(e.type==='hit'){
    playFX?.flash(elapsed,false);
    const sign=room.host?1:-1;
    friendImpact({slot:room.remoteRacers()[0]?.slot,nx:sign*e.nx,nz:sign*e.nz,closing:e.closing},
+     room.play.bomb?.owner!=null?(room.play.bomb.owner===(room.host?0:1)?'接到炸弹！':'炸弹已传出！'):
      !e.strength?'车身相撞':mine?'强撞命中':'受到撞击');
  }else{
    const blocked=!!e.blocked;
@@ -1379,7 +1405,7 @@ async function connectFriend(host,code,setup,relayOnly=false){
  if(room===session&&!session.closed)session.open();
 }
 function showRoom(){
- if(room.phase!=='racing'||room.localFinish!==null)clearInterval(duelTimer);
+ if(room.phase!=='racing'||(room.localFinish!==null&&(!room.host||!rivals.length)))clearInterval(duelTimer);
  switch(room.phase){
    case 'waiting':friends.waiting(room);break;
    case 'lobby':
@@ -1395,11 +1421,14 @@ function showRoom(){
        closeDialog();state='countdown';rafTime=simAcc=duelTicks=leaveUntil=0;
        lastDuelFrame=performance.now();
        duelTimer=setInterval(()=>{
-         if(document.hidden||performance.now()-lastDuelFrame<50)return;
+         if(document.hidden)return;
+         if(state==='friendWait'){advanceWaitingPack();return;}
+         if(performance.now()-lastDuelFrame<50)return;
          advanceDuel();
          if(performance.now()-lastDuelFrame>160){updateHUD();audioUpdate();lastDuelFrame=performance.now();}
        },50);
      }else if(room.localFinish!==null){
+       if(state!=='friendWait')waitingAiTime=elapsed;
        state='friendWait';
        dialog('已冲线　'+timeString(room.localFinish),'<p>等待其他车手完赛，最多 30 秒。离开房间会退出本局。</p>',[['离开房间',leaveFriends]]);
      }else if(room.deadline){
@@ -1422,7 +1451,7 @@ function showRoom(){
  }
 }
 function prepareDuel(setup){
- friendContactCount=0;lastFriendContact=null;
+ friendContactCount=0;lastFriendContact=null;lastFuseBeep=null;
  soloSetup??={routeInfo,vehicle,weatherId,eventType,mode,tuneId,wing,wingOpen,driveMode};
  eventType='duel';mode=setup.mode;tuneId='balanced';weatherId=setup.weather;driveMode='sport';
  routeInfo=ROUTES[setup.route];mapRoute='';selectTrack(routeInfo.id);roadMap=createMap(routeInfo);
@@ -1442,7 +1471,7 @@ function leaveFriends(){
  const current=room;room=null;current?.close();
  for(const car of friendCars.values())car.dispose();
  friendCars.clear();friendPoses.clear();
- playFX?.dispose();playFX=null;
+ playFX?.dispose();playFX=null;trialLines=null;
  document.body.classList.remove('duel');
  if(soloSetup){
    ({routeInfo,vehicle,weatherId,eventType,mode,tuneId,wing,wingOpen,driveMode}=soloSetup);
@@ -1463,9 +1492,25 @@ function duelLiveRank(){
 function duelHUD(){
  const net=room.network();
  $('clockLabel').textContent=net.label+' · '+(net.rtt??'—')+' ms';
+ if(trialLines?.[gateIndex]){
+   const gate=trialLines[gateIndex];
+   const label=gate.halfWidth?(gate.lane>0?'靠右 →':gate.lane<0?'← 靠左':'正中'):room.trial.rule==='radar'?'测速门':gate.s===total?'终点':'分段线';
+   $('distanceLabel').textContent=label+' / M';
+   $('remain').textContent=Math.ceil(Math.max(0,gate.s-player.s));
+ }
  if(room.deadline){
    $('metricLabel').textContent='完赛倒计时';
    $('position').textContent=Math.max(0,Math.ceil((room.deadline-performance.now())/1000))+' s';
+   return;
+ }
+ if(room.trial){
+   const trial=room.trial,rule=trial.rule,slots=room.activeSlots;
+   const score=trialPoints(trial,room.slot,slots);
+   const best=Math.max(...slots.filter(s=>s!==room.slot).map(s=>trialPoints(trial,s,slots)),0);
+   const name=rule==='radar'?'测速':rule==='slalom'?'穿门':'夺段';
+   $('metricLabel').textContent=name+' '+gateIndex+'/'+trial.count+' · 对手 '+best;
+   $('position').textContent=score+' '+trialUnit(rule);
+   if(score!==best)$('position').classList.add(score>best?'ahead':'behind');
    return;
  }
  if(room.setup?.rule==='drift'){
@@ -1503,7 +1548,27 @@ function duelHUD(){
    if(diff)$('position').classList.add(delta>0?'ahead':'behind');
  }
 }
-// Both simulations follow the agreed green light, independent of frame rate.
+function advanceWaitingPack(){
+ // The host still owns the AI after its own finish. Its lap time and car
+ // must stay frozen while the remaining drivers continue to race.
+ if(!room?.host||room.phase!=='racing'||!rivals.length)return;
+ const target=Math.min(room.seconds(),waitingAiTime+1),dt=PHYSICS_DT;
+ const traffic=room.remoteRacers().filter(r=>r.finish===null)
+   .map(r=>room.sampleSlot(r.slot,target)).filter(Boolean);
+ const first=traffic.shift()||{s:-1000,lane:0,v:0,slip:0};
+ const weather=getWeather(weatherId);
+ while(waitingAiTime+dt<=target&&rivals.some(r=>r.finish===null)){
+   for(const r of rivals)remember(r);
+   stepRacePack(rivals,first,dt,room.setup.ai,vehicle.id,weather,traffic);
+   for(const r of rivals){
+     r.brakeTime=r.v<r.previous.v-3*dt?.16:Math.max(0,r.brakeTime-dt);
+     if(r.finish===null&&r.s>=total)r.finish=waitingAiTime+crossingFraction(r,total)*dt;
+   }
+   waitingAiTime+=dt;
+ }
+ room.syncAiPack(rivals,waitingAiTime);
+ if(rivals.every(r=>r.finish!==null))clearInterval(duelTimer);
+}
 function advanceDuel(){
  const target=Math.max(0,(performance.now()-room.start)/1000);
  if(target-duelTicks*PHYSICS_DT>14){room.fail('比赛中断时间过长，请重新建房。');return;}
@@ -1586,13 +1651,15 @@ function startRace(){
  runTopSpeed=0;careerRecorded=false;fx?.reset();
  pursuit=eventType==='pursuit'?pursuitPlan(vehicle,difficulty):null;
  racingLine=eventType==='racingline'?racingLinePlan(total,difficulty):null;
- if(racingLine)gates=racingLine.gates.map(gate=>gate.s);
+ trialLines=isDuel()&&room.trial?trialGates(room.trial,total,room.trial.rule==='radar'?speedTraps(total):null):null;
+ if(trialLines)gates=trialLines.map(gate=>gate.s);
+ else if(racingLine)gates=racingLine.gates.map(gate=>gate.s);
  else if(eventType==='checkpoint'){
    const plan=checkpointPlan(total,difficulty,vehicle.id);gates=plan.gates;deadline=plan.allowance;gateBonuses=plan.bonuses;
  }else if(eventType==='speedtrap'){
    gates=speedTraps(total);radarTarget=speedTrapTarget(total,difficulty,vehicle.id);
  }else if(eventType==='elimination'){rounds=eliminationRounds(total);gates=rounds.map(r=>r.line);}
- guide=onRunway()?null:makeGuide(racingLine?.gates);
+ guide=onRunway()?null:makeGuide(racingLine?.gates??(room?.trial?.rule==='slalom'?trialLines:undefined));
  cacheMap();moveChallengeMarker();
  if(eventType==='time'&&!activeChallenge){try{const saved=JSON.parse(localStorage.getItem(bestKey()+'.splits'));if(Array.isArray(saved)&&saved.length===3&&saved.every(Number.isFinite))previousSplits=saved;}catch{}}
  const duelAiCount=isDuel()?(room?.aiCount()||0):0;
@@ -1928,6 +1995,16 @@ function advanceRunway(dt){
 }
 
 function advanceChallenge(dt){
+ if(trialLines){
+   const rule=room.trial.rule;
+   const value=readGate(rule,trialLines[gateIndex],player,elapsed,dt);
+   if(value===null||!room.recordGate(value))return;
+   const detail=rule==='sectors'?'第 '+(gateIndex+1)+' 段 · '+(legTime(room.trial.marks[room.slot],gateIndex)/100).toFixed(2)+' s':
+     rule==='radar'?'测速 '+value+' km/h':value===100?'正中靶心 +100':value?'穿门 +60':'错过目标门';
+   gateIndex++;moveChallengeMarker();announce(detail,1.7);
+   beep(value>0);haptic(value>0?16:30);
+   return;
+ }
  if(pursuit){
    const finishTime=rivals[0].finish;
    if(finishTime!==null&&(player.s<total||finishTime<=crossingTime(player,total,dt))){
@@ -2027,7 +2104,7 @@ function step(dt){
  if(isDuel())stepContact(p,dt);
  if(isDuel()&&room?.play&&!room.anyHumanFinished()){
    const play=room.play,me=play.cars[room.host?0:1];
-   drivePower(me,p,inputs,dt,elapsed,play.rule==='bumper',(primaryFriendPose()?.s??p.s)-p.s);
+   drivePower(me,p,inputs,dt,elapsed,contactMode(play.rule),(primaryFriendPose()?.s??p.s)-p.s);
  }
  const bendNow=onRunway()?0:curvature(p.s,12);
  const grass=driveCar(p,inputs,road.grade,bendNow,wing,dt,onRunway());
@@ -2146,7 +2223,10 @@ function step(dt){
  if(state==='finished')return;
  if(!freeDrive()&&p.s>=total){
    elapsed=crossingTime(p,total,dt);
-   if(isDuel()){bankDrift(driftState);player.finish=elapsed;room.finish(elapsed,driftState.total);}
+   if(isDuel()){
+     if(room.host&&rivals.length)room.syncAiPack(rivals,elapsed);
+     bankDrift(driftState);player.finish=elapsed;room.finish(elapsed,driftState.total);
+   }
    else finish();
    return;
  }
@@ -2155,14 +2235,15 @@ function step(dt){
 
 function moveChallengeMarker(){
  const marker=stage.challengeMarker;
+ const lines=racingLine?.gates??(room?.trial?.rule==='slalom'?trialLines:null);
  for(const [offset,visual] of stage.lineMarkers.entries()){
-   const gate=racingLine?.gates[gateIndex+offset];
+   const gate=lines?.[gateIndex+offset];
    visual.visible=!!gate;
    if(gate){visual.scale.x=gate.halfWidth+vehicle.width/2;place(visual,gate.s,gate.lane);}
  }
- marker.visible=!racingLine&&nextGate()<total;
+ marker.visible=!lines&&nextGate()<total;
  if(marker.visible){
-   marker.userData.ink.color.setHex(eventType==='speedtrap'?0xffc65f:eventType==='elimination'?0xff815e:0x58f3cb);
+   marker.userData.ink.color.setHex(eventType==='speedtrap'||room?.trial?.rule==='radar'?0xffc65f:eventType==='elimination'?0xff815e:0x58f3cb);
    place(marker,nextGate(),0);
  }
 }
@@ -2200,6 +2281,8 @@ function drawMap(){
 function cornerHint(){
  if(state!=='race')return '';
  if(player.gear===-1)return viewMode>=2?'倒车影像':'倒车';
+ const targetGate=trialLines?.[gateIndex];
+ if(targetGate?.halfWidth&&targetGate.s-player.s<220&&!approach?.brakeNow)return (targetGate.lane===0?'正中':targetGate.lane>0?'靠右 →':'← 靠左')+' · 对准目标门';
  const gate=racingLine?.gates[gateIndex];
  if(gate&&gate.s-player.s<260)return gate.phase+'靠'+(gate.lane>0?'右':'左')+'　≥ '+gate.minKph+' km/h';
  if(onRunway()){
@@ -2255,14 +2338,16 @@ function updateRaceTower(){
  const show=(hasRivals()||partyDuel)&&(state==='race'||state==='countdown')&&!touchDevice;
  tower.hidden=!show;
  if(!show)return;
+ const trial=partyDuel&&room.trial;
+ const points=slot=>trial?trialPoints(trial,slot,room.activeSlots):0;
  const peers=partyDuel?room.remoteRacers().map(r=>({
-   name:r.name,s:friendPoses.get(r.slot)?.s??0,finish:r.finish,me:false,tag:'玩家'
+   points:points(r.slot),name:r.name,s:friendPoses.get(r.slot)?.s??0,finish:r.finish,me:false,tag:'玩家'
  })):[];
  const field=[
-   {name:'你',s:player.s,finish:player.finish,me:true,tag:''},
+   {points:points(room?.slot),name:'你',s:player.s,finish:player.finish,me:true,tag:''},
    ...peers,
    ...rivals.map(r=>({name:r.name,s:r.s,finish:r.finish,me:false,tag:partyDuel?'AI':rivalBadge(r)}))
- ].sort((a,b)=>((a.finish??Infinity)-(b.finish??Infinity))||(b.s-a.s));
+ ].sort((a,b)=>(trial?b.points-a.points:0)||((a.finish??Infinity)-(b.finish??Infinity))||(b.s-a.s));
  const leaderS=field[0].s;
  if(tower.childElementCount!==field.length){
    tower.replaceChildren();
@@ -2275,7 +2360,7 @@ function updateRaceTower(){
  }
  field.forEach((driver,i)=>{
    const row=tower.children[i];
-   const gap=i===0?'LEAD':'+'+Math.max(0,Math.round(leaderS-driver.s))+'m';
+   const gap=trial?driver.points+' '+trialUnit(trial.rule):i===0?'LEAD':'+'+Math.max(0,Math.round(leaderS-driver.s))+'m';
    row.classList.toggle('me',driver.me);
    if(row.children[1].textContent!==driver.name)row.children[1].textContent=driver.name;
    const tactic=driver.tag??'';
@@ -2499,7 +2584,7 @@ function renderFrame(dt,alpha=1){
  const road=onRunway()?placeOnRunway(carRoot,car.s,car.lane,.018,car.h):place(carRoot,car.s,car.lane,.018,car.h);
  for(const r of rivals){
    const ai=present(r,alpha);place(r.object,ai.s,ai.lane,.016,ai.h);
-   r.object.visible=r.object.position.distanceToSquared(carRoot.position)<700*700;
+   r.object.visible=(!isDuel()||r.finish==null)&&r.object.position.distanceToSquared(carRoot.position)<700*700;
    if(r.object.visible){
      const deployment=T.MathUtils.smoothstep(ai.v,24,39);
      const steer=clamp(curvature(ai.s,10)*3.0+ai.h,-.42,.42);
@@ -2780,7 +2865,7 @@ async function boot(){
  updateGarage();showWing();garage();paintDaily();paintCareerBtn();paintProgressionUI();paintDriveMode();paintLineToggle();frame(performance.now());
  invited();
  if(location.search.includes('qa=1'))window.__qa={
-   friend:()=>room?{phase:room.phase,transport:room.transport,network:room.network(),play:room.play,error:room.error,host:room.host,slot:room.slot,
+   friend:()=>room?{phase:room.phase,trial:room.trial,board:room.finalBoard,outcome:room.lastResult?.outcome,transport:room.transport,network:room.network(),play:room.play,error:room.error,host:room.host,slot:room.slot,
      playerCount:room.playerCount(),aiCount:room.aiCount(),roster:room.roster(),
      round:room.round,setup:room.setup,paint:room.paint,otherPaint:room.otherPaint,wins:{...room.wins},lastEmote:room.lastEmote,
      localDrift:room.localDrift,otherDrift:room.otherDrift,

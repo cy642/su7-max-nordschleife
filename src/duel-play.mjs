@@ -6,19 +6,25 @@ export const DUELS={
   race:['极速对决','同车竞速，先冲线获胜。可开启 AI 补位，最多六车同场。'],
   drift:['漂移对决','完赛后比拼漂移总分，同分时用时短的车手获胜。'],
   bumper:['碰碰车','双人碰撞竞速。按 E 或点「强撞」突进，撞开对手。冷却 6 秒，先冲线获胜。'],
-  items:['道具赛','双人竞速。穿过光带领取道具，按 E 或点道具使用。护盾可挡脉冲，每人持有一件，先冲线获胜。']
+  items:['道具赛','双人竞速。穿过光带领取道具，按 E 或点道具使用。护盾可挡脉冲，每人持有一件，先冲线获胜。'],
+  bomb:['炸弹传递','双人赛。第 4 秒领先者携弹，碰撞传给对方，倒计时 12 秒后持有者减速。按 E 或点「强撞」追击，先冲线获胜。'],
+  radar:['测速对决','三道金色测速门，过门瞬间的车速相加。总和越高越好，同分比完赛时间。'],
+  slalom:['精准穿门','七道目标门。车身中心对准靶心得 100 分，擦边得 60 分，漏门不得分。同分比完赛时间。'],
+  sectors:['分段争夺','全程分五段，每段用时最短的车手夺得该段。并列都得分，赢段数相同比完赛时间。']
 };
 export const POWER={dash:'强撞',surge:'氮气冲刺',pulse:'电磁脉冲',shield:'能量护盾'};
-export const isArcade=rule=>rule==='bumper'||rule==='items';
+export const contactMode=rule=>rule==='bumper'||rule==='bomb';
+export const isArcade=rule=>contactMode(rule)||rule==='items';
 export const gateAt=index=>90+index*300;
 const slotOK=n=>n===0||n===1;
 const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
 
 export function newPlay(rule,round,total,vehicle='max'){
   if(!isArcade(rule))return null;
-  const driver=()=>({next:0,token:0,item:rule==='bumper'?'dash':'',ready:0,
+  const driver=()=>({next:0,token:0,item:contactMode(rule)?'dash':'',ready:0,
     boost:0,shield:0,shieldFrom:0,incoming:0,grace:0,slow:0,kick:0,hits:0,uses:0});
-  return {rule,round,total,vehicle,cars:[driver(),driver()],seq:0,contactAt:0,previous:null};
+  return {rule,round,total,vehicle,cars:[driver(),driver()],seq:0,contactAt:0,previous:null,
+    bomb:rule==='bomb'?{owner:null,at:4,passes:[0,0],bursts:[0,0]}:null};
 }
 
 // Each pair gets attack/defence and then a sprint, swapping sides every cycle.
@@ -61,14 +67,28 @@ export function applyEvent(play,e){
     if(e.blocked)me.shield=0;
     else{me.slow=t+1.8;other.hits++;}
     me.incoming=me.grace=0;
-  }else if(type==='hit'&&play.rule==='bumper'){
+  }else if(type==='arm'&&play.bomb){
+    if(play.bomb.owner!==null||t<play.bomb.at)return false;
+    play.bomb.owner=slot;
+    play.bomb.at=t+12;
+  }else if(type==='burst'&&play.bomb){
+    if(play.bomb.owner!==slot||t<play.bomb.at)return false;
+    play.bomb.bursts[slot]++;
+    play.bomb.owner=null;
+    play.bomb.at=t+5;
+    me.boost=0;me.slow=t+2;
+  }else if(type==='hit'&&contactMode(play.rule)){
     if(![1,-1].includes(e.side)||![0,1,2].includes(e.strength)||t<play.contactAt)return false;
     // slot is the attacker. Opposite short lateral impulses separate the cars.
     me.impact=other.impact=e.seq;
     me.kick=-e.side*(e.strength?2.8:5.5);
     other.kick=e.side*(5.5+e.strength*2.8);
     if(e.strength){me.hits++;other.slow=t+.34+e.strength*.24;}
-    play.contactAt=t+1.05;
+    if(play.bomb?.owner!=null&&t<play.bomb.at){
+      play.bomb.passes[play.bomb.owner]++;
+      play.bomb.owner=1-play.bomb.owner;
+    }
+    play.contactAt=t+(play.bomb?1.6:1.05);
   }else return false;
   play.seq=e.seq;
   return true;
@@ -108,6 +128,14 @@ export function advancePlay(play,poses,t,send){
     return;
   }
   const [a,b]=poses;
+  const bomb=play.bomb;
+  if(bomb&&t>=bomb.at){
+    if(bomb.owner!==null)issue(play,{type:'burst',slot:bomb.owner,t},send);
+    else if(a&&b){
+      const slot=Math.abs(a.s-b.s)<.1?(play.round+bomb.bursts[0]+bomb.bursts[1])%2:Number(b.s>a.s);
+      issue(play,{type:'arm',slot,t},send);
+    }
+  }
   if(!a||!b||t<.6)return;
   const now={x:b.lane-a.lane,z:b.s-a.s,t};
   const prev=play.previous;

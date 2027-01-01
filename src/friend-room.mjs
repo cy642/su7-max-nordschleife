@@ -1,5 +1,6 @@
 import {carContact} from './friend-contact.mjs';
-import {isArcade,newPlay,usePower,applyEvent,advancePlay} from './duel-play.mjs';
+import {newTrial,acceptMarks,trialPoints,isTrial} from './duel-trials.mjs';
+import {DUELS,isArcade,contactMode,newPlay,usePower,applyEvent,advancePlay} from './duel-play.mjs';
 import {ROUTES} from './routes.mjs';
 import {VEHICLES} from './vehicles.mjs';
 import {WEATHERS} from './weather.mjs';
@@ -36,14 +37,14 @@ export function readSetup(data){
   if(![route,vehicle,weather,mode].every(x=>typeof x==='string')||
     !Object.hasOwn(ROUTES,route)||!Object.hasOwn(VEHICLES,vehicle)||!Object.hasOwn(WEATHERS,weather)||
     !['sprint','full'].includes(mode))return null;
-  if(rule!==undefined&&(typeof rule!=='string'||!['race','drift','bumper','items'].includes(rule)))return null;
+  if(rule!==undefined&&(typeof rule!=='string'||!Object.hasOwn(DUELS,rule)))return null;
   if(maxPlayers!==undefined&&(!Number.isInteger(maxPlayers)||maxPlayers<2||maxPlayers>4))return null;
   if(ai!==undefined&&ai!==''&&(typeof ai!=='string'||!AI_TIERS.includes(ai)))return null;
   if(isArcade(rule)&&(maxPlayers>2||ai))return null;
   const out={route,vehicle,weather,mode};
-  if(rule==='drift'||isArcade(rule))out.rule=rule;
+  if(rule&&rule!=='race')out.rule=rule;
   if(maxPlayers&&maxPlayers>2)out.maxPlayers=maxPlayers;
-  if(ai&&rule!=='drift')out.ai=ai;
+  if(ai&&(!rule||rule==='race'))out.ai=ai;
   return out;
 }
 export function gridLane(host,round){
@@ -143,7 +144,7 @@ export class FriendRoom {
     this.Peer=Peer;this.config=config;
     this.relayFactory=relay;
     this.direct=direct;
-    this.play=null;this.fast=null;
+    this.play=null;this.trial=null;this.fast=null;
     this.relayDelay=relayDelay;
     this.phase='connecting';
     this.transport='p2p';
@@ -469,7 +470,7 @@ export class FriendRoom {
           if(g.conn===r){this.receiveFromGuest(g,packet);return;}
         }
         if(packet?.kind==='relay-join'){
-          if(!this.canHostAccept()){
+          if(!this.canHostAccept('relay')){
             try{r.send({kind:'full'});}catch{}
             return;
           }
@@ -483,14 +484,13 @@ export class FriendRoom {
     }catch{lost();}
   }
 
-  canHostAccept(){
+  canHostAccept(transport){
     if(!this.host||this.closed||!['waiting','lobby','result'].includes(this.phase))return false;
-    // Prune stale half-open attempts that never completed open
-    for(const [slot,g] of [...this.guests.entries()]){
-      if(!g.welcomed&&!this.isConnOpen(g.conn)){
-        this.guests.delete(slot);
-        try{g.conn?.close?.();}catch{}
-      }
+    // Preserve concurrent negotiations. A completed relay fallback can reclaim
+    // the last slot from a direct link that has never opened, not a live player.
+    if(transport==='relay'&&this.guests.size>=this.capacity()-1){
+      const pending=[...this.guests.values()].find(g=>g.transport==='p2p'&&!g.opened&&!g.welcomed&&!this.isConnOpen(g.conn));
+      if(pending)this.handleGuestDrop(pending,dropped);
     }
     return this.guests.size<this.capacity()-1;
   }
@@ -504,7 +504,7 @@ export class FriendRoom {
   }
 
   acceptIncomingOnHost(conn,transport,alreadyOpen=false){
-    if(!this.canHostAccept()){
+    if(!this.canHostAccept(transport)){
       conn.on?.('error',()=>{});
       const sendFull=()=>{try{conn.send({kind:'full'});}catch{}setTimeout(()=>conn.close?.(),500);};
       if(this.isConnOpen(conn)||alreadyOpen)sendFull();
@@ -514,14 +514,14 @@ export class FriendRoom {
     const slot=this.nextFreeSlot();
     if(!slot){conn.close?.();return null;}
     const entry={
-      slot,conn,transport,welcomed:false,opened:false,
+      slot,conn,transport,welcomed:false,opened:false,joinedAt:this.now(),
       name:'',paint:null,ready:false,loaded:false,
       finish:null,drift:0,frames:[],pings:[],best:null,rtt:null,
       lastHeard:this.now(),outbox:[]
     };
     this.guests.set(slot,entry);
     this.syncPrimaryHostConn();
-    if(this.phase==='waiting')this.until=this.now()+20000;
+    if(this.phase==='waiting')this.until=Infinity;
 
     const onOpen=()=>{
       if(entry.opened||this.closed||this.guests.get(slot)!==entry)return;
@@ -564,8 +564,8 @@ export class FriendRoom {
       return;
     }
     const leftName=this.displayName(entry.slot,entry.name);
-    if(this.guests.size===0){
-      // Last remaining opponent left
+    if(!this.welcomedGuests().length){
+      // A pending handshake must not keep an empty race alive.
       this.fail(reason==='leave'?'好友已离开房间。':reason);
       return;
     }
@@ -576,7 +576,7 @@ export class FriendRoom {
     if(this.phase==='loading')this.syncGrid();
     else if(this.phase==='racing'){
       if(this.allHumansFinished())return this.settle();
-      if(!this.anyHumanFinished())this.deadline=0;
+      this.refreshDeadline();
     }
     else if(['lobby','result'].includes(this.phase))this.maybeLoad();
     this.change();
@@ -732,6 +732,10 @@ export class FriendRoom {
     if(this.host){
       const timeout=this.phase==='loading'?35000:14000;
       for(const g of [...this.guests.values()]){
+        if(!g.welcomed&&now-g.joinedAt>14000){
+          this.handleGuestDrop(g,dropped);
+          continue;
+        }
         if(!this.isConnOpen(g.conn))continue;
         if(g.lastHeard!=null&&now-g.lastHeard>timeout){
           this.handleGuestDrop(g,dropped);
@@ -836,6 +840,7 @@ export class FriendRoom {
       const needsSetup=m.revision!==this.revision;
       entry.welcomed=true;
       entry.revisionAware=Number.isSafeInteger(m.revision);
+      entry.trials=m.trials===true;
       entry.paint=readPaint(m.paint);
       entry.name=readDriverName(m.name,'');
       entry.ready=false;
@@ -907,17 +912,24 @@ export class FriendRoom {
       this.sendTelemetry('pose',{slot:entry.slot,p:m.p},entry.slot);
       return;
     }
+    if(m.kind==='trial-marks'&&entry.finish==null&&this.seconds()>=0){
+      if(acceptMarks(this.trial,entry.slot,m.marks,this.seconds(),this.total))
+        this.broadcast('trial-marks',{slot:entry.slot,marks:m.marks},entry.slot);
+      return;
+    }
     if(m.kind==='score'&&entry.finish==null&&Number.isSafeInteger(m.drift)&&finite(m.drift,0,999999)){
       entry.drift=m.drift;
       this.sendTelemetry('score',{slot:entry.slot,drift:m.drift},entry.slot);
       return;
     }
     if(m.kind==='finish'&&entry.finish==null&&this.validTime(m.time)){
+      if(this.trial&&!acceptMarks(this.trial,entry.slot,m.marks,this.seconds(),this.total,m.time))return;
       entry.finish=m.time;
       if(Number.isSafeInteger(m.drift)&&finite(m.drift,0,999999))entry.drift=m.drift;
       const payload=this.setup?.rule==='drift'
         ?{slot:entry.slot,time:m.time,drift:entry.drift}
         :{slot:entry.slot,time:m.time};
+      if(this.trial)payload.marks=this.trial.marks[entry.slot];
       this.broadcast('finish',payload,entry.slot);
       this.checkFinish();
     }
@@ -947,7 +959,7 @@ export class FriendRoom {
       this.round=m.round;
       this.revision=Number.isSafeInteger(m.revision)&&m.revision>=0?m.revision:0;
       this.setup=readSetup(m.setup);
-      if(!this.setup)return this.fail('赛道或车型不兼容，请更新后再试。');
+      if(!this.setup)return this.fail('赛道、车型或玩法不兼容，请更新游戏资源后重新加入。');
       if(Number.isInteger(m.slot)&&m.slot>=1&&m.slot<=3)this.slot=m.slot;
       if(Array.isArray(m.roster))this.applyRosterOnGuest(m.roster);
       else{
@@ -960,7 +972,7 @@ export class FriendRoom {
       // host has accepted this slot and confirmed the latest revision.
       this.awaitingRoster=Number.isSafeInteger(m.revision);
       if(this.transport==='relay')this.fast=this.openFast(null);
-      if(!this.send('hello',{paint:this.paint,name:this.name,revision:this.revision,direct:!!this.fast}))return;
+      if(!this.send('hello',{paint:this.paint,name:this.name,revision:this.revision,direct:!!this.fast,trials:true}))return;
       this.phase='lobby';this.until=Infinity;this.relayAt=Infinity;this.change();return;
     }
     if(m.kind==='roster'&&Array.isArray(m.roster)&&['lobby','result','racing','loading'].includes(this.phase)){
@@ -975,7 +987,7 @@ export class FriendRoom {
         this.awaitingRoster=false;
       }
       this.applyRosterOnGuest(m.roster);
-      if(this.phase==='racing'&&!this.anyHumanFinished())this.deadline=0;
+      if(this.phase==='racing')this.refreshDeadline();
       if(m.resetReady&&['lobby','result'].includes(this.phase))this.mine=false;
       if(['lobby','result'].includes(this.phase)||this.theirs!==beforeReady)this.change();
       return;
@@ -1063,6 +1075,11 @@ export class FriendRoom {
       }
       return;
     }
+    if(m.kind==='trial-marks'){
+      const p=this.opponents.get(m.slot);
+      if(p&&p.finish==null)acceptMarks(this.trial,m.slot,m.marks,this.seconds(),this.total);
+      return;
+    }
     if(m.kind==='score'&&Number.isSafeInteger(m.drift)&&finite(m.drift,0,999999)){
       const slot=Number.isInteger(m.slot)?m.slot:0;
       const peer=this.opponents.get(slot);
@@ -1073,6 +1090,7 @@ export class FriendRoom {
       const slot=Number.isInteger(m.slot)?m.slot:0;
       const peer=this.opponents.get(slot);
       if(peer&&peer.finish==null){
+        if(this.trial&&!acceptMarks(this.trial,slot,m.marks,this.seconds(),this.total,m.time))return;
         peer.finish=m.time;
         if(Number.isSafeInteger(m.drift)&&finite(m.drift,0,999999))peer.drift=m.drift;
         this.checkFinish();
@@ -1088,6 +1106,11 @@ export class FriendRoom {
       if((m.host===null||m.guest===null)&&(!this.deadline||(firstFin!=null&&this.seconds()<firstFin+29)))return;
       if(m.host!=null&&!this.validTime(m.host)||m.guest!=null&&m.guest!==this.localFinish)return;
       if(m.host==null&&m.guest==null&&!anyFin.length)return;
+      // A guest may have crossed one more gate after the host closed scoring.
+      // Only trim unconfirmed local marks, never accept replacement values.
+      if(this.trial&&m.guest===null&&Number.isInteger(m.counted)&&m.counted>=0){
+        this.trial.marks[this.slot]=this.trial.marks[this.slot].slice(0,m.counted);
+      }
       this.localFinish=m.guest;
       if(hostPeer)hostPeer.finish=m.host;
       if(hostPeer&&Number.isSafeInteger(m.hostDrift)&&finite(m.hostDrift,0,999999))hostPeer.drift=m.hostDrift;
@@ -1108,10 +1131,14 @@ export class FriendRoom {
     }
   }
 
+  supportsRule(rule){
+    return !(isTrial(rule)||rule==='bomb')||this.welcomedGuests().every(g=>g.trials);
+  }
+
   updateSetup(nextSetup){
     if(!this.host||this.closed||!['lobby','result'].includes(this.phase))return false;
     const valid=readSetup(nextSetup);
-    if(!valid)return false;
+    if(!valid||!this.supportsRule(valid.rule))return false;
     if((valid.maxPlayers||2)<this.playerCount())return false;
     this.setup=valid;
     this.mine=this.theirs=false;
@@ -1189,6 +1216,7 @@ export class FriendRoom {
     const route=ROUTES[this.setup.route];
     this.total=this.setup.mode==='full'?route.length:route.sprint;
     this.play=newPlay(this.setup.rule,this.round,this.total,this.setup.vehicle);
+    this.trial=newTrial(this.setup.rule);
     this.contactPairs=new Map();
     this.lastContactTimes=new Map();
 
@@ -1299,7 +1327,7 @@ export class FriendRoom {
   // Use overlapping *recorded* history, including between two guests. Run
   // on packet arrival as well so guest pairs still collide after host finish.
   checkContacts(){
-    if(!this.host||this.phase!=='racing'||this.setup.rule==='bumper'||!this.contactPairs)return;
+    if(!this.host||this.phase!=='racing'||contactMode(this.setup.rule)||!this.contactPairs)return;
     const now=this.seconds();
     if(now<=0)return;
     const drivers=this.racingGuests().filter(g=>g.finish==null);
@@ -1359,8 +1387,13 @@ export class FriendRoom {
     // Judge contact at the same race time on both devices. Projection is
     // reserved for rendering, not hits or pickups.
     const valid=last&&t-last.t<.85&&last.t<=t+.1;
-    if(this.play.rule==='bumper'){
-      if(!valid||last.t<=0||this.play.judged===last.t)return;
+    if(contactMode(this.play.rule)){
+      if(!valid||last.t<=0||this.play.judged===last.t){
+        // An armed fuse keeps ticking even when a position update stalls.
+        if(this.play.bomb?.owner!=null&&t>=this.play.bomb.at)
+          advancePlay(this.play,[],t,e=>this.publishPlay(e));
+        return;
+      }
       this.play.judged=last.t;
       const mine=poseAt([...this.history,{...player,t}],last.t,this.total,0);
       advancePlay(this.play,[mine,last],t,e=>this.publishPlay(e));
@@ -1402,17 +1435,28 @@ export class FriendRoom {
 
   syncAiPack(aiCars,t){
     if(!this.host||this.phase!=='racing'||!aiCars.length)return;
+    let finished=false;
     for(let i=0;i<aiCars.length;i++){
-      if(aiCars[i].finish!=null)this.aiResults[i]=aiCars[i].finish;
+      if(aiCars[i].finish!=null&&this.aiResults[i]==null){
+        this.aiResults[i]=aiCars[i].finish;
+        finished=true;
+      }
     }
-    if(t<this.nextAiSend)return;
+    if(!finished&&t<this.nextAiSend)return;
     this.nextAiSend=t+.10;
-    const payload={t:Math.round(Math.max(0,t)*1000),cars:aiCars.map(packAiPose)};
+    const payload={t:Math.round(Math.max(0,t)*1000),cars:aiCars.map(c=>packAiPose(c.finish==null?c:{...c,s:this.total}))};
     this.sendTelemetry('ai',payload);
   }
 
   validTime(t){
     return finite(t,this.total/130,this.seconds()+1);
+  }
+
+  recordGate(value){
+    if(!this.trial||this.phase!=='racing'||this.localFinish!=null||this.seconds()<0)return false;
+    const marks=[...this.trial.marks[this.slot],value];
+    if(!acceptMarks(this.trial,this.slot,marks,this.seconds(),this.total))return false;
+    return this.send('trial-marks',{slot:this.slot,marks});
   }
 
   finish(t,driftPoints=0){
@@ -1423,6 +1467,7 @@ export class FriendRoom {
     const payload=this.setup?.rule==='drift'
       ?(multi?{slot:0,time:t,drift:this.localDrift}:{time:t,drift:this.localDrift})
       :(multi?{slot:0,time:t}:{time:t});
+    if(this.trial)payload.marks=this.trial.marks[this.slot];
     if(this.send('finish',payload))this.checkFinish();
   }
 
@@ -1438,10 +1483,24 @@ export class FriendRoom {
     return drivers.some(p=>p.finish!=null);
   }
 
+  refreshDeadline(){
+    // Re-anchor the countdown if the driver who started it has left. Otherwise
+    // the host can time out a guest before that guest can accept a DNF result.
+    const first=Math.min(...this.roster().map(r=>r.finish??Infinity));
+    if(!Number.isFinite(first)){this.deadline=0;return;}
+    if(!this.deadline){
+      this.deadline=this.now()+30000;
+      this.firstFinish=first;
+    }else if(first>this.firstFinish){
+      this.deadline+=(first-this.firstFinish)*1000;
+      this.firstFinish=first;
+    }
+  }
+
   checkFinish(){
     if(!this.anyHumanFinished())return;
     if(this.host&&this.allHumansFinished())return this.settle();
-    if(!this.deadline)this.deadline=this.now()+30000;
+    this.refreshDeadline();
     this.change();
   }
 
@@ -1454,6 +1513,7 @@ export class FriendRoom {
       const payload=this.setup?.rule==='drift'
         ?{host:this.localFinish,guest:g.finish,hostDrift:this.localDrift,guestDrift:g.drift}
         :{host:this.localFinish,guest:g.finish};
+      if(this.trial&&g.finish===null)payload.counted=this.trial.marks[g.slot].length;
       if(multi){
         payload.standings=standings;
         if(this.aiCount()>0)payload.aiStandings=this.aiResults;
@@ -1491,39 +1551,32 @@ export class FriendRoom {
         drift:0
       });
     }
-    entries.sort((a,b)=>{
-      const aFin=a.finish!=null,bFin=b.finish!=null;
-      if(aFin!==bFin)return aFin?-1:1;
-      if(isDrift&&a.drift!==b.drift)return b.drift-a.drift;
-      if(aFin&&bFin){
-        const diff=Math.round(a.finish*100)-Math.round(b.finish*100);
-        if(diff!==0)return diff;
+    if(this.trial){
+      const finishers=entries.filter(e=>e.finish!=null).map(e=>e.slot);
+      for(const row of entries){
+        row.marks=this.trial.marks[row.slot].slice();
+        row.points=trialPoints(this.trial,row.slot,finishers);
       }
-      return a.slot-b.slot;
-    });
-    return entries.map((e,i)=>({...e,rank:i+1}));
+    }
+    const compare=(a,b)=>{
+      if((a.finish==null)!==(b.finish==null))return a.finish==null?1:-1;
+      if(this.trial&&a.points!==b.points)return b.points-a.points;
+      if(isDrift&&a.drift!==b.drift)return b.drift-a.drift;
+      return Math.round(a.finish*100)-Math.round(b.finish*100);
+    };
+    entries.sort((a,b)=>compare(a,b)||a.slot-b.slot);
+    for(const [i,row] of entries.entries()){
+      row.rank=i&&row.finish!=null&&!compare(row,entries[i-1])?entries[i-1].rank:i+1;
+    }
+    return entries;
   }
 
   outcome(){
     if(this.lastResult)return this.lastResult.outcome;
-    if(this.isPartyMode()){
-      const board=this.finalStandings();
-      const me=board.find(e=>e.me),top=board[0];
-      if(!me||me.finish==null)return 'lose';
-      if(top.me)return 'win';
-      const isDrift=this.setup?.rule==='drift';
-      const tied=!isDrift&&top.finish!=null&&Math.round(me.finish*100)===Math.round(top.finish*100);
-      return tied?'draw':'lose';
-    }
-    const me=this.localFinish,them=this.otherFinish;
-    if(this.setup?.rule==='drift'){
-      if(me===null&&them!==null)return 'lose';
-      if(me!==null&&them===null)return 'win';
-      if(this.localDrift!==this.otherDrift)return this.localDrift>this.otherDrift?'win':'lose';
-    }
-    const gap=me!==null&&them!==null?Math.round(me*100)-Math.round(them*100):null;
-    if(gap===0)return 'draw';
-    return me!==null&&(them===null||me<them)?'win':'lose';
+    const board=this.finalStandings();
+    const me=board.find(row=>row.me);
+    if(me?.finish==null||me.rank!==1)return 'lose';
+    return board[1]?.rank===1?'draw':'win';
   }
 
   result(){
@@ -1531,7 +1584,7 @@ export class FriendRoom {
     // Freeze results before the host edits the next event or the roster changes.
     this.finalBoard=this.finalStandings();
     const out=this.outcome();
-    this.lastResult={outcome:out,party:this.isPartyMode(),drift:this.setup.rule==='drift'};
+    this.lastResult={outcome:out,party:this.isPartyMode(),drift:this.setup.rule==='drift',trial:this.trial?.rule};
     this.activeSlots=[];this.gridSize=0;this.deadline=0;
     if(out==='win')this.wins.mine++;
     else if(out==='lose')this.wins.theirs++;

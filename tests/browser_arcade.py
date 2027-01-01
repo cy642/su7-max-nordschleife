@@ -122,7 +122,7 @@ def run(mode, rule, contact=None):
                 if mode == 'relay':
                     p.locator('#relayOnly').check()
             host.locator('[data-duel-rule="'+rule+'"]').click()
-            if rule in ['items', 'bumper']:
+            if rule in ['items', 'bumper', 'bomb']:
                 assert host.locator('#hostAiPick').is_disabled()
                 assert host.locator('[data-duel-max="2"]').is_disabled()
             else:
@@ -181,6 +181,11 @@ def run(mode, rule, contact=None):
                     p.wait_for_function('__qa.friend().play.cars[1].hits===1')
             else:
                 host.wait_for_function('__qa.state().speed>22')
+                if rule == 'bomb':
+                    for p in drivers:
+                        p.wait_for_function('__qa.friend().play.bomb.owner!==null')
+                    initial = host.evaluate('__qa.friend().play.bomb')
+                    assert initial == guest.evaluate('__qa.friend().play.bomb')
                 host.keyboard.down('d')
                 host.wait_for_function('__qa.state().lane>0.05 || __qa.friend().contacts>0', polling=12)
                 host.keyboard.up('d')
@@ -190,6 +195,15 @@ def run(mode, rule, contact=None):
                 for p in drivers:
                     p.wait_for_function('__qa.friend().play.cars[1].uses===1')
                 shot(guest,'dash')
+                if rule == 'bomb':
+                    for p in drivers:
+                        b = p.evaluate('__qa.friend().play.bomb')
+                        assert b['owner'] != initial['owner'] and b['at'] == initial['at'], b
+                        assert sum(b['passes']) == 1
+                    for p in drivers:
+                        p.wait_for_function('__qa.friend().play.bomb.bursts.some(Boolean)')
+                    assert host.evaluate('__qa.friend().play.bomb') == guest.evaluate('__qa.friend().play.bomb')
+                    shot(host,'burst')
             report('powers')
             for p in drivers:
                 assert p.evaluate('__qa.friend().remote.s>0')
@@ -221,6 +235,6 @@ def run(mode, rule, contact=None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=['auto', 'relay', 'shortcut'])
-    parser.add_argument('rule', choices=['race', 'drift', 'items', 'bumper'])
+    parser.add_argument('rule', choices=['race', 'drift', 'items', 'bumper', 'bomb'])
     parser.add_argument('--contact', choices=['side', 'rear'])
     run(**vars(parser.parse_args()))

@@ -248,3 +248,170 @@ test('two guests can collide after the host finishes without hitting a third dri
   assert.equal(hits[2][0].slot,one.slot);
   assert.equal(hits[1][0].nx,-hits[2][0].nx);
 });
+
+
+async function grid(t,rule,guests=2){
+  const team=session(t,{maxPlayers:4});
+  const {host,players,join,tick}=team;
+  await flush();
+  for(let i=0;i<guests;i++)await join();
+  if(rule)assert.ok(host.updateSetup({...host.setup,rule}));
+  await flush();
+  for(const room of players)room.ready();
+  await flush();
+  while(host.seconds()<50)await tick();
+  return team;
+}
+
+for(const rule of ['race','drift']){
+  test(rule+' party awards a shared first place on every device',async t=>{
+    const {players}=await grid(t,rule);
+    players[0].finish(49.001,120);
+    players[1].finish(49.004,120);
+    players[2].finish(49.1,85);
+    await flush();
+    assert.deepEqual(players.map(r=>r.outcome()),['draw','draw','lose']);
+    for(const room of players)assert.deepEqual(room.finalStandings().map(r=>r.rank),[1,1,3]);
+  });
+}
+
+test('a departing first finisher cannot strand the last driver at settlement',async t=>{
+  const {host,players,tick}=await grid(t,'race');
+  const [,leader,last]=players;
+  leader.finish(host.seconds());
+  await flush();
+  for(let i=0;i<9;i++)await tick();
+  host.finish(host.seconds());
+  await flush();
+  leader.close(true);
+  await flush();
+  for(let i=0;i<36;i++)await tick();
+  assert.equal(host.phase,'racing','remaining finisher gets the full grace period');
+  for(let i=0;i<9;i++)await tick();
+  assert.equal(host.phase,'result');
+  assert.equal(last.phase,'result');
+  assert.equal(last.outcome(),'lose');
+});
+
+test('two simultaneous party joins do not close the first connection during negotiation',async t=>{
+  const {host}=session(t,{maxPlayers:4});
+  await flush();
+  const channel=()=>Object.assign(new EventEmitter(),{open:false,close(){this.closed=true;}});
+  const a=channel(),b=channel();
+  host.acceptIncomingOnHost(a,'p2p');
+  host.acceptIncomingOnHost(b,'p2p');
+  assert.equal(host.guests.size,2);
+  assert.ok(!a.closed);
+});
+
+
+for(const [rule,marks,points] of [
+  ['radar',[[100,180,120],[230,210,170],[100,184,250],[123,200,180]],[400,610,534,503]],
+  ['slalom',[[0,0,100,60,60,0,100],[100,100,60,60,0,100,60],[60,60,60,60,60,60,60],[100,0,100,0,100,0,100]],[320,480,420,400]],
+  ['sectors',[[900,1800,2700,3900,4700],[950,1660,2440,3440,4800],[1100,2000,3100,4100,4900],[1300,2200,3100,4000,5000]],[2,2,1,1]]
+]){
+  test(rule+' relays a four-player scorecard, breaks ties by finish time and clears it on rematch',async t=>{
+    const {host,players}=await grid(t,rule,3);
+    for(const [slot,room] of players.entries()){
+      for(const value of marks[slot])assert.equal(room.recordGate(value),true);
+      assert.equal(room.recordGate(marks[slot][0]),false);
+    }
+    await flush();
+    for(const room of players)assert.deepEqual(room.trial.marks,marks);
+    for(const [i,room] of players.entries())room.finish(47+i);
+    await flush();
+    for(const room of players){
+      assert.equal(room.phase,'result');
+      const rows=room.finalStandings();
+      assert.deepEqual(rows.map(r=>r.slot),host.finalStandings().map(r=>r.slot));
+      for(const row of rows){
+        assert.equal(row.points,points[row.slot]);
+        assert.deepEqual(row.marks,marks[row.slot]);
+      }
+      assert.equal(rows[0].slot,rule==='sectors'?0:1);
+    }
+    assert.ok(host.updateSetup({...host.setup,rule:'drift'}));
+    await flush();
+    for(const room of players){
+      assert.equal(room.lastResult.trial,rule);
+      assert.equal(room.finalStandings()[0].points,Math.max(...points));
+      room.ready();
+    }
+    await flush();
+    for(const room of players){
+      assert.equal(room.phase,'racing');
+      assert.equal(room.trial,null);
+      assert.equal(room.round,2);
+      assert.equal(room.lastResult,null);
+    }
+  });
+}
+
+test('host validates the sender, round and prefix of trial records before accepting a finish',async t=>{
+  const {host,players}=await grid(t,'radar');
+  const entry=host.guests.get(1);
+  const packet={kind:'trial-marks',round:1,slot:2,marks:[100]};
+  host.receiveFromGuest(entry,{...packet,round:0});
+  host.receiveFromGuest(entry,{...packet,marks:[500]});
+  assert.deepEqual(host.trial.marks[1],[]);
+  host.receiveFromGuest(entry,packet);
+  host.receiveFromGuest(entry,{...packet,marks:[250,120]});
+  assert.deepEqual(host.trial.marks[1],[100]);
+  assert.deepEqual(host.trial.marks[2],[]);
+  host.receiveFromGuest(entry,{kind:'finish',round:1,time:49,marks:[100]});
+  assert.equal(entry.finish,null);
+  host.receiveFromGuest(entry,{kind:'finish',round:1,time:49,marks:[100,191,260]});
+  await flush();
+  assert.deepEqual(players[2].trial.marks[1],[100,191,260]);
+  assert.equal(players[2].opponents.get(1).finish,49);
+});
+
+test('a legacy guest cannot silently miss a change to a new rule',async t=>{
+  const {host,join}=session(t);
+  await flush();
+  await join();
+  host.guests.get(1).trials=false;
+  for(const rule of ['bomb','slalom','sectors','radar'])assert.equal(host.updateSetup({...host.setup,rule}),false);
+  assert.equal(host.updateSetup({...host.setup,rule:'items'}),true);
+});
+
+test('a pending handshake times out without ejecting the waiting host',async t=>{
+  const {host,tick}=session(t);
+  await flush();
+  const a=Object.assign(new EventEmitter(),{open:false,close(){this.closed=true;}});
+  host.acceptIncomingOnHost(a,'p2p');
+  for(let i=0;i<23;i++)await tick();
+  assert.equal(a.closed,true);
+  assert.equal(host.phase,'waiting');
+  assert.equal(host.canHostAccept(),true);
+});
+
+test('relay fallback reclaims an occupied two-player slot only if direct never opened',async t=>{
+  const {host,join}=session(t);
+  await flush();
+  const direct=Object.assign(new EventEmitter(),{open:false,close(){this.closed=true;}});
+  host.acceptIncomingOnHost(direct,'p2p');
+  const guest=await join();
+  assert.equal(direct.closed,true);
+  assert.equal(host.phase,'lobby');
+  assert.equal(guest.phase,'lobby');
+  assert.equal(host.canHostAccept('relay'),false);
+  assert.equal(host.playerCount(),2);
+});
+
+test('a gate in flight at the deadline is excluded from both final scorecards',async t=>{
+  const {host,players,tick}=await grid(t,'radar',1);
+  const guest=players[1];
+  for(const speed of [214,199,220])host.recordGate(speed);
+  guest.recordGate(210);
+  await flush();
+  host.finish(50);
+  await flush();
+  const send=guest.conn.send.bind(guest.conn);
+  guest.conn.send=m=>{if(m.kind!=='trial-marks')send(m);};
+  guest.recordGate(198);
+  for(let i=0;i<44;i++)await tick();
+  assert.equal(guest.phase,'result');
+  assert.equal(guest.localFinish,null);
+  assert.deepEqual(guest.finalStandings().map(r=>r.marks),host.finalStandings().map(r=>r.marks));
+});

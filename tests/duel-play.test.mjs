@@ -18,7 +18,7 @@ function pair(rule){
 }
 
 test('arcade modes require exactly two humans and never enable AI',()=>{
-  for(const rule of ['items','bumper']){
+  for(const rule of ['items','bumper','bomb']){
     assert.deepEqual(readSetup({...setup,rule,maxPlayers:2}),{...setup,rule});
     assert.equal(readSetup({...setup,rule,maxPlayers:3}),null);
     assert.equal(readSetup({...setup,rule,ai:'sport'}),null);
@@ -131,4 +131,42 @@ test('a timely shield survives network delay but a late press cannot block',()=>
     assert.equal(a.cars[1].slow>0,offset>0);
     assert.equal(a.cars[1].incoming,0);
   }
+});
+
+
+test('bomb follows contact without resetting its fuse or transferring twice on a rub',()=>{
+  const {a,b,send}=pair('bomb');
+  const poses=[car(28,-2),car(25,2)];
+  advancePlay(a,poses,3.99,send);
+  assert.equal(a.bomb.owner,null);
+  advancePlay(a,poses,4,send);
+  assert.equal(a.bomb.owner,0);
+  const touching=[car(33,-.6),car(33,.6)];
+  advancePlay(a,touching,4.1,send);
+  advancePlay(a,touching,5.4,send);
+  assert.equal(a.bomb.owner,1);
+  assert.equal(a.bomb.at,16);
+  assert.deepEqual(a.bomb.passes,[1,0]);
+  advancePlay(a,[],16,send);
+  assert.equal(a.bomb.owner,null);
+  assert.deepEqual(a.bomb.bursts,[0,1]);
+  assert.equal(a.cars[1].slow,18);
+  advancePlay(a,poses,21,send);
+  assert.equal(a.bomb.owner,0);
+  assert.deepEqual(b.bomb,a.bomb);
+  assert.deepEqual(newPlay('bomb',2,2600).bomb.bursts,[0,0]);
+});
+
+test('only a valid bomb holder can trigger a burst and the finish stops all powers',()=>{
+  const {a,send}=pair('bomb');
+  const poses=[car(3),car(40)];
+  advancePlay(a,poses,4,send);
+  for(const [slot,t] of [[1,7],[0,16]]){
+    assert.equal(applyEvent(a,{type:'burst',seq:2,slot,t}),false);
+  }
+  const room=new FriendRoom({host:true,setup:{...setup,rule:'bomb'}});
+  room.play=a;room.phase='racing';room.localFinish=7;
+  room.updatePlay(poses[0],20);
+  assert.equal(room.activatePower(),false);
+  assert.equal(a.seq,1);
 });

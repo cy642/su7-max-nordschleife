@@ -665,13 +665,31 @@ header,.garageFoot{left:var(--edge);right:var(--edge)}
 .duelRuleRow{display:flex;align-items:center;gap:6px;margin-bottom:8px;font-size:12px;color:#a8c1c9}
 .duelRuleRow span{white-space:nowrap}
 #hostConfig .duelChoices>div{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;flex:1}
-.duelChoices .dChip{padding:8px 1px}
+.duelChoices .dChip{display:grid;justify-items:center;gap:5px;font-size:12px;padding:8px 0;line-height:1.1}
+.duelChoices svg{width:19px;height:19px;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8;fill:none}
+.duelChoices [data-duel-rule=bomb].on{color:#ffc3b1;background:#512830;border-color:#ff836a}
+.trialBoard{margin:0 0 10px;font-size:12px;color:#b8cfd7;display:grid;gap:5px}
+.trialRow{padding:7px 9px;border-radius:8px;background:#091b26}
+.trialRow.me{box-shadow:inset 3px 0 var(--aqua);background:#14303b}
+.trialRow>div{display:flex;align-items:center;gap:6px}
+.trialRow strong{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#fff}
+.trialRow b{color:var(--aqua);white-space:nowrap}
+.trialRow small{font:11px Consolas,monospace}
+.trialMarks:not(:empty){margin-top:6px}
+.trialMarks span{flex:1;border-radius:4px;padding:4px 0;background:#ffffff0b;text-align:center;font:600 11px Consolas,monospace}
+.trialMarks .best{color:#ffe1a1;background:#ffbc3824}
+#duelWarning.fuse{font:700 13px Consolas,system-ui;letter-spacing:.02em;color:#ffd092;border-color:#ffac55;background:#42221de8}
+#duelWarning.fuse.danger{color:white;border-color:#ff8580;background:#a12731ef;box-shadow:0 0 16px #ff4c4966}
 .duelChoices .dChip[data-duel-rule=bumper].on{background:#613225;border-color:#ffa27c;color:#ffdbbd}
 .duelChoices .dChip[data-duel-rule=items].on{background:#423160;border-color:#d2a8ff;color:#f1dcff}
 .duelBrief,.duelRecap{line-height:1.55;font-size:12px;color:#d0e9f4;margin:4px 0 10px}
 .duelRecap{color:#ffd278}
 .duelRuleRow .dChip:disabled:not(.on),.duelSelectInline:disabled{opacity:.52}
-@media(max-width:620px){#hostConfig .duelChoices>div{grid-template-columns:1fr 1fr}}
+@media(max-width:540px),(max-height:480px){
+ .duelChoices .dChip{padding:6px 0;font-size:11px;gap:3px}
+ .duelChoices svg{width:16px;height:16px}
+}
+@media(max-width:335px){#hostConfig .duelChoices>div{grid-template-columns:1fr 1fr}}
 #boostControl[data-power]{--glow:#66fff2;min-width:92px;color:#fff;background:linear-gradient(130deg,#163749ee,#082437eb);border-color:var(--glow);box-shadow:0 0 17px #001621bd,inset 0 0 12px #71e4ff29}
 #boostControl[data-power] b{font:700 13px/1.15 system-ui;letter-spacing:.02em;color:var(--glow)}
 #boostControl[data-power]:after{background:var(--glow)}
@@ -1014,7 +1032,7 @@ header,.garageFoot{left:var(--edge);right:var(--edge)}
 <div class="shade" id="shade"></div>
 
 <header>
-  <div class="brandBox"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><span class="brand">北环竞速</span><span class="verBadge">HYPER 3.5.5</span><span class="divider"></span><span class="micro appName">NORDRUN  /  TRACK CLUB</span></div>
+  <div class="brandBox"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><span class="brand">北环竞速</span><span class="verBadge">HYPER 3.5.6</span><span class="divider"></span><span class="micro appName">NORDRUN  /  TRACK CLUB</span></div>
   <div class="tools">
     <button id="driverPill" class="small driverPill" title="打开性能改装工坊与悬赏合约">🌱 Lv.1 <b>800 CR</b></button>
     <button id="careerBtn" class="small" title="查看车手档案与成就徽章">🏆 成就 0/12</button>

@@ -36,7 +36,7 @@ export function duelEffects(parent){
     burst.rotation.x=-Math.PI/2;
     return {rig,shield,ring,burst};
   });
-  let pulse=-2,accent=0xff994b;
+  let pulse=-2,accent=0xff994b,burstSlot=null;
   function update(play,poses,local,t){
     const at=gateAt(play.cars[local].next);
     const gap=at-poses[local].s;
@@ -49,12 +49,14 @@ export function duelEffects(parent){
     for(const [i,{rig,shield,ring,burst}] of cars.entries()){
       const pose=poses[i],p=play.cars[i],age=t-pulse;
       shield.visible=p.shield>t;
-      ring.visible=shield.visible||p.incoming>0||p.boost>t||p.slow>t;
-      burst.visible=age>=0&&age<.48;
+      const armed=play.bomb?.owner===i;
+      ring.visible=armed||shield.visible||p.incoming>0||p.boost>t||p.slow>t;
+      ring.material.opacity=armed?.64+.34*Math.sin(t*(play.bomb.at-t<3?16:7)):.93;
+      burst.visible=(burstSlot===null||burstSlot===i)&&age>=0&&age<.48;
       rig.visible=!!pose&&(ring.visible||burst.visible);
       if(!rig.visible)continue;
       place(rig,pose.s,pose.lane,.082,pose.h);
-      ring.material.color.setHex(p.slow>t||p.incoming?0xff5887:shield.visible?0x4beaff:0xffb34f);
+      ring.material.color.setHex(armed?0xff263b:p.slow>t||p.incoming?0xff5887:shield.visible?0x4beaff:0xffb34f);
       if(burst.visible){
         burst.scale.setScalar(1.3+age*9);burst.material.opacity=1-age/.48;
         burst.material.color.setHex(accent);
@@ -63,7 +65,7 @@ export function duelEffects(parent){
   }
   return {
     update,
-    flash(t,blocked){pulse=t;accent=blocked?0x6fffee:0xff9463;},
+    flash(t,blocked,slot=null){pulse=t;burstSlot=slot;accent=blocked?0x6fffee:0xff9463;},
     dispose(){
       root.removeFromParent();
       root.traverse(o=>{if(o.isMesh)o.geometry.dispose();o.material?.dispose();});
